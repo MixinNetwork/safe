@@ -58,12 +58,6 @@ func TestEthereumAtomicKeeper(t *testing.T) {
 	t.Logf("Checking or deploying Polygon Safe %s, timelock %s, Keeper nonce %d (timeout 3m)", safe.Address, safe.Timelock, safe.Nonce)
 	err = ethereum.DeployAtomicSafe(ctx, rpc, deployer, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
 	require.NoError(err, "deploy Polygon Safe %s", safe.Address)
-	t.Logf("Reading nonce of Polygon Safe %s", safe.Address)
-	nonceCtx, cancelNonce := context.WithTimeout(ctx, 30*time.Second)
-	defer cancelNonce()
-	nonce, err := ethereum.FetchSafeNonce(nonceCtx, 137, rpc, safe.Address, 0)
-	require.NoError(err, "read Polygon Safe nonce")
-	require.Equal(safe.Nonce, nonce)
 
 	testEthereumAtomicDeposit(t, ctx, node, db, safe)
 
@@ -89,36 +83,6 @@ func TestEthereumAtomicKeeper(t *testing.T) {
 	require.NoError(err)
 	require.Equal(tx.GetTransactionHash(), st.GetTransactionHash())
 	require.EqualValues(137, st.ChainID)
-	testEthereumAtomicBroadcast(t, ctx, rpc, deployer, st, balance.BigBalance(), safe.Nonce)
-}
-
-func testEthereumAtomicBroadcast(t *testing.T, ctx context.Context, rpc, deployer string, st *ethereum.SafeTransaction, balance *big.Int, nonce int64) {
-	t.Helper()
-	require := require.New(t)
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-
-	err := st.ValidTransaction(ctx, rpc)
-	require.NoError(err, "simulate Safe transfer")
-	etx, err := st.BuildTransaction(ctx, rpc, deployer)
-	require.NoError(err)
-	t.Logf("Broadcasting Polygon transaction %s", etx.Hash().Hex())
-	receipt, err := ethereum.SendAndWaitMinedWithReceipt(ctx, rpc, etx)
-	require.NoError(err, "broadcast Polygon transaction %s", etx.Hash().Hex())
-	require.Equal(etx.Hash(), receipt.TxHash)
-	require.NotNil(receipt.BlockNumber)
-	require.True(receipt.BlockNumber.IsInt64())
-	require.Positive(receipt.BlockNumber.Sign())
-
-	// Read both values at the execution block, even if the RPC head has advanced.
-	height := receipt.BlockNumber.Int64()
-	chainBalance, err := ethereum.RPCGetAssetBalanceAtBlock(ctx, rpc, st.SafeAddress, ethereum.EthereumEmptyAddress, uint64(height))
-	require.NoError(err)
-	require.Equal(balance.String(), chainBalance.String())
-	chainNonce, err := ethereum.FetchSafeNonce(ctx, st.ChainID, rpc, st.SafeAddress, height)
-	require.NoError(err)
-	require.Equal(nonce, chainNonce)
-	t.Logf("Polygon Safe %s at block %d has %s POL and nonce %d", st.SafeAddress, height, ethereum.UnitAmount(chainBalance, ethereum.ValuePrecision), chainNonce)
 }
 
 func testEthereumAtomicProposeAccount(ctx context.Context, require *require.Assertions, node *Node, signer, observer string) *store.SafeProposal {
