@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/MixinNetwork/bot-api-go-client/v4"
 	"github.com/MixinNetwork/mixin/crypto"
 	"github.com/MixinNetwork/mixin/logger"
 	"github.com/MixinNetwork/safe/common"
@@ -65,6 +66,16 @@ func (node *Node) GetSigners() []string {
 	copy(ms, node.signer.Genesis.Members)
 	sort.Strings(ms)
 	return ms
+}
+
+func (node *Node) safeUser() bot.SafeUser {
+	return bot.SafeUser{
+		UserId:            node.conf.MTG.App.AppId,
+		SessionId:         node.conf.MTG.App.SessionId,
+		ServerPublicKey:   node.conf.MTG.App.ServerPublicKey,
+		SessionPrivateKey: node.conf.MTG.App.SessionPrivateKey,
+		SpendPrivateKey:   node.conf.MTG.App.SpendPrivateKey,
+	}
 }
 
 func (node *Node) buildTransaction(ctx context.Context, act *mtg.Action, opponentAppId, assetId string, receivers []string, threshold int, amount string, memo []byte, traceId string) *mtg.Transaction {

@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math/big"
-	"net/http"
 	"slices"
 	"time"
 
@@ -18,7 +16,6 @@ import (
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/keeper/store"
 	"github.com/MixinNetwork/safe/mtg"
-	"github.com/MixinNetwork/safe/util"
 	"github.com/gofrs/uuid/v5"
 	"github.com/shopspring/decimal"
 )
@@ -243,40 +240,24 @@ func (node *Node) fetchAssetMetaFromMessengerOrEthereum(ctx context.Context, id,
 	return asset, node.store.WriteAssetMeta(ctx, asset)
 }
 
-func (node *Node) fetchMixinAsset(_ context.Context, id string) (*store.Asset, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	path := node.conf.MixinMessengerAPI + "/network/assets/" + id
-	resp, err := client.Get(path)
+func (node *Node) fetchMixinAsset(ctx context.Context, id string) (*store.Asset, error) {
+	su := node.safeUser()
+	asset, err := common.SafeReadAssetUntilSufficient(ctx, id, &su)
 	if err != nil {
 		return nil, err
 	}
-	defer util.CloseOrPanic(resp.Body)
-
-	var body struct {
-		Data *struct {
-			AssetId   string      `json:"asset_id"`
-			MixinId   crypto.Hash `json:"mixin_id"`
-			AssetKey  string      `json:"asset_key"`
-			Symbol    string      `json:"symbol"`
-			Name      string      `json:"name"`
-			Precision uint32      `json:"precision"`
-			ChainId   string      `json:"chain_id"`
-		} `json:"data"`
+	if asset == nil {
+		return nil, fmt.Errorf("missing Mixin asset %s", id)
 	}
-	err = json.NewDecoder(resp.Body).Decode(&body)
-	if err != nil {
-		return nil, err
-	}
-	asset := body.Data
 
 	return &store.Asset{
-		AssetId:   asset.AssetId,
-		MixinId:   asset.MixinId.String(),
+		AssetId:   asset.AssetID,
+		MixinId:   asset.MixinID,
 		AssetKey:  asset.AssetKey,
 		Symbol:    asset.Symbol,
 		Name:      asset.Name,
-		Decimals:  asset.Precision,
-		Chain:     common.SafeAssetIdChain(asset.ChainId),
+		Decimals:  uint32(asset.Precision),
+		Chain:     common.SafeAssetIdChain(asset.ChainID),
 		CreatedAt: time.Now().UTC(),
 	}, nil
 }
@@ -287,18 +268,9 @@ func (node *Node) fetchAssetMeta(ctx context.Context, id string) (*store.Asset, 
 		return meta, err
 	}
 
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		meta, err = node.fetchMixinAsset(ctx, id)
-		if err == nil {
-			return meta, node.store.WriteAssetMeta(ctx, meta)
-		}
-		if common.CheckRetryableError(err) {
-			time.Sleep(time.Millisecond * 300)
-			continue
-		}
+	meta, err = node.fetchMixinAsset(ctx, id)
+	if err != nil {
 		return nil, err
 	}
+	return meta, node.store.WriteAssetMeta(ctx, meta)
 }
