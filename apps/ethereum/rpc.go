@@ -409,6 +409,40 @@ func GetERC20TransferLogFromBlock(ctx context.Context, rpc string, chain, height
 	return ts, nil
 }
 
+func verifySetupChain(ctx context.Context, conn *ethclient.Client, expected int64) error {
+	chainID, err := conn.ChainID(ctx)
+	if err != nil {
+		return err
+	}
+	if chainID.Cmp(big.NewInt(expected)) != 0 {
+		return fmt.Errorf("unexpected setup chain %s, expected %d", chainID, expected)
+	}
+	return nil
+}
+
+// VerifyMultiSendCallOnly checks the shared setup contract once at observer startup.
+func VerifyMultiSendCallOnly(ctx context.Context, rpc string, chain byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	conn, err := ethclient.DialContext(ctx, rpc)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	err = verifySetupChain(ctx, conn, GetEvmChainID(int64(chain)))
+	if err != nil {
+		return err
+	}
+	code, err := conn.CodeAt(ctx, common.HexToAddress(EthereumMultiSendCallOnlyAddress), nil)
+	if err != nil {
+		return err
+	}
+	if crypto.Keccak256Hash(code) != common.HexToHash(multiSendCallOnlyCodeHash) {
+		return fmt.Errorf("unexpected MultiSendCallOnly runtime at %s", EthereumMultiSendCallOnlyAddress)
+	}
+	return nil
+}
+
 func callEthereumRPCUntilSufficient(ctx context.Context, rpc, method string, params []any) ([]byte, error) {
 	for {
 		if err := ctx.Err(); err != nil {

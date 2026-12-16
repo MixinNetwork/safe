@@ -13,6 +13,7 @@ import (
 	"github.com/MixinNetwork/bot-api-go-client/v4"
 	"github.com/MixinNetwork/mixin/logger"
 	"github.com/MixinNetwork/safe/apps/bitcoin"
+	"github.com/MixinNetwork/safe/apps/ethereum"
 	m "github.com/MixinNetwork/safe/apps/mixin"
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/common/abi"
@@ -57,6 +58,14 @@ func NewNode(db *SQLite3Store, kd *store.SQLite3Store, conf *Configuration, keep
 }
 
 func (node *Node) Boot(ctx context.Context) {
+	for _, chain := range []byte{common.SafeChainEthereum, common.SafeChainPolygon} {
+		rpc, _, _ := node.ethereumParams(chain)
+		err := ethereum.VerifyMultiSendCallOnly(ctx, rpc, chain)
+		if err != nil {
+			panic(fmt.Errorf("MultiSendCallOnly check failed on EVM chain %d: %w", ethereum.GetEvmChainID(int64(chain)), err))
+		}
+	}
+
 	for _, chain := range []byte{
 		common.SafeChainBitcoin,
 		common.SafeChainLitecoin,

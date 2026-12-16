@@ -21,23 +21,24 @@ import (
 	"github.com/gofrs/uuid/v5"
 )
 
-func (node *Node) getSafeStatus(ctx context.Context, proposalId string) (string, error) {
-	sp, err := node.keeperStore.ReadSafeProposal(ctx, proposalId)
-	if err != nil || sp == nil {
-		return "", err
+func getSafeStatus(safe *store.Safe, account *Account) string {
+	if safe == nil {
+		return "proposed"
 	}
-	safe, err := node.keeperStore.ReadSafeByAddress(ctx, sp.Address)
-	if err != nil || safe == nil {
-		return "proposed", err
-	}
-	switch int(safe.State) {
+	switch safe.State {
 	case common.RequestStateFailed:
-		return "failed", nil
+		return "failed"
 	case common.RequestStatePending:
-		return "pending", nil
-	default:
-		return "approved", nil
+		return "pending"
 	}
+	// Keeper approval can precede confirmation of the atomic deployment.
+	switch safe.Chain {
+	case common.SafeChainEthereum, common.SafeChainPolygon:
+		if ethereum.IsAtomicSafe(safe.Extra) && (account == nil || !account.DeployedAt.Valid) {
+			return "pending"
+		}
+	}
+	return "approved"
 }
 
 func (node *Node) keeperSaveAccountProposal(ctx context.Context, chain byte, extra []byte, createdAt time.Time) error {
@@ -64,6 +65,9 @@ func (node *Node) keeperSaveAccountProposal(ctx context.Context, chain byte, ext
 	sp, err := node.keeperStore.ReadSafeProposalByAddress(ctx, address)
 	if err != nil {
 		return err
+	}
+	if sp == nil {
+		return fmt.Errorf("missing proposal for %s", address)
 	}
 	if sp.Chain != chain {
 		return fmt.Errorf("inconsistent chain between SafeProposal and keeper response: %d, %d", sp.Chain, chain)
@@ -138,6 +142,13 @@ func (node *Node) httpApproveSafeAccount(ctx context.Context, addr, signature st
 		sig, err = hex.DecodeString(signature)
 		if err != nil {
 			return err
+		}
+		if ethereum.IsAtomicSafe(sp.Extra) {
+			err = ethereum.VerifyAtomicApproval(ctx, sp.Holder, sp.Observer, sp.RequestId, sp.Address, sp.Timelock, sp.Chain, sig)
+			if err != nil {
+				return err
+			}
+			break
 		}
 		gs, err := ethereum.UnmarshalGnosisSafe(sp.Extra)
 		logger.Printf("ethereum.UnmarshalGnosisSafe(%s) => %v %v", hex.EncodeToString(sp.Extra), gs, err)
