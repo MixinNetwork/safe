@@ -82,7 +82,7 @@ func (node *Node) deployEthereumGnosisSafeAccount(ctx context.Context, data []by
 		if account.DeployedAt.Valid {
 			return nil
 		}
-		err = ethereum.DeployAtomicSafe(ctx, rpc, node.conf.EVMKey, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
+		err = ethereum.GetOrDeployAtomicSafe(ctx, rpc, node.conf.EVMKey, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
 		if err != nil {
 			return err
 		}

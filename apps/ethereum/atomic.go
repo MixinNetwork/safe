@@ -125,9 +125,9 @@ func VerifyAtomicApproval(ctx context.Context, holder, observer, requestID, addr
 	return VerifyMessageSignature(holder, guard.Message, signature, true)
 }
 
-// DeployAtomicSafe verifies a new proxy at its deployment block, or an existing
-// proxy at the current block when processing a replayed approval.
-func DeployAtomicSafe(ctx context.Context, rpc, key, holder, signer, observer, address string, lock time.Duration, chain byte) error {
+// GetOrDeployAtomicSafe verifies initial state only at deployment, since an
+// existing Safe may already have executed transactions.
+func GetOrDeployAtomicSafe(ctx context.Context, rpc, key, holder, signer, observer, address string, lock time.Duration, chain byte) error {
 	s, err := LoadAtomicSafe(holder, signer, observer, address, lock, chain)
 	if err != nil {
 		return err
@@ -148,11 +148,7 @@ func DeployAtomicSafe(ctx context.Context, rpc, key, holder, signer, observer, a
 		return err
 	}
 	if len(code) > 0 {
-		height, err := conn.BlockNumber(ctx)
-		if err != nil {
-			return err
-		}
-		return s.verify(ctx, conn, height)
+		return nil
 	}
 	receipt, err := deploySafeProxy(ctx, conn, factory, key, s.chainID, s.buildInitializer())
 	if err != nil {

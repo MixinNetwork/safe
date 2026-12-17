@@ -157,14 +157,14 @@ func TestAtomicSetupRPC(t *testing.T) {
 	guardABI, err := abi.MixinSafeGuardMetaData.GetAbi()
 	require.NoError(t, err)
 	for _, scenario := range []string{
-		"already deployed", "wrong chain", "mined", "reverted", "missing block", "cancelled",
+		"already deployed", "verify at block", "wrong chain", "mined", "reverted", "missing block", "cancelled",
 		"implementation", "guard", "getOwners", "getThreshold", "nonce",
 		"safeObserver", "safeTimelock", "safeLastTxTime",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			var broadcasts, receipts atomic.Int32
+			var codeChecks, broadcasts, receipts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					ID     json.RawMessage
@@ -174,6 +174,10 @@ func TestAtomicSetupRPC(t *testing.T) {
 				err := json.NewDecoder(r.Body).Decode(&req)
 				if err != nil {
 					t.Error(err)
+					return
+				}
+				if scenario == "already deployed" && req.Method != "eth_chainId" && req.Method != "eth_getCode" {
+					t.Errorf("unexpected RPC for deployed Safe: %s", req.Method)
 					return
 				}
 				var result any
@@ -192,6 +196,7 @@ func TestAtomicSetupRPC(t *testing.T) {
 					}
 					switch addr {
 					case setup.address:
+						codeChecks.Add(1)
 						result = "0x"
 						if scenario == "already deployed" {
 							result = "0x01"
@@ -238,11 +243,6 @@ func TestAtomicSetupRPC(t *testing.T) {
 						receipt.BlockNumber = nil
 					}
 					result = receipt
-				case "eth_blockNumber":
-					if scenario != "already deployed" {
-						t.Error("new deployments must use the receipt block")
-					}
-					result = "0x2a"
 				case "eth_getStorageAt":
 					var slot common.Hash
 					err = json.Unmarshal(req.Params[1], &slot)
@@ -326,7 +326,7 @@ func TestAtomicSetupRPC(t *testing.T) {
 			}))
 			defer server.Close()
 			deploy := func() error {
-				return DeployAtomicSafe(ctx, server.URL, fmt.Sprintf("%064x", 4), keys[0], keys[1], keys[2], setup.address.Hex(), 24*time.Hour, ChainEthereum)
+				return GetOrDeployAtomicSafe(ctx, server.URL, fmt.Sprintf("%064x", 4), keys[0], keys[1], keys[2], setup.address.Hex(), 24*time.Hour, ChainEthereum)
 			}
 			switch scenario {
 			case "wrong chain":
@@ -335,10 +335,12 @@ func TestAtomicSetupRPC(t *testing.T) {
 				for range 2 {
 					require.NoError(t, deploy())
 				}
-				require.Zero(t, broadcasts.Load())
+				require.EqualValues(t, 2, codeChecks.Load())
+			case "verify at block":
 				require.NoError(t, setup.VerifyAt(t.Context(), server.URL, 42))
 			case "mined":
 				require.NoError(t, deploy())
+				require.EqualValues(t, 1, codeChecks.Load())
 				require.EqualValues(t, 1, broadcasts.Load())
 				require.EqualValues(t, 2, receipts.Load())
 			case "reverted":

@@ -56,7 +56,7 @@ func TestEthereumAtomicKeeper(t *testing.T) {
 	safe := testEthereumAtomicApproveAccount(ctx, require, node, sp)
 	require.Equal(bond.AssetId, safe.SafeAssetId)
 	t.Logf("Checking or deploying Polygon Safe %s, timelock %s, Keeper nonce %d (timeout 3m)", safe.Address, safe.Timelock, safe.Nonce)
-	err = ethereum.DeployAtomicSafe(ctx, rpc, deployer, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
+	err = ethereum.GetOrDeployAtomicSafe(ctx, rpc, deployer, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
 	require.NoError(err, "deploy Polygon Safe %s", safe.Address)
 
 	testEthereumAtomicDeposit(t, ctx, node, db, safe)
@@ -170,16 +170,19 @@ func testEthereumAtomicDeposit(t *testing.T, ctx context.Context, node *Node, db
 	rpc, assetId := node.ethereumParams(safe.Chain)
 	tx, err := ethereum.RPCGetTransactionByHash(ctx, rpc, txHash)
 	require.NoError(err)
+	require.NotNil(tx)
 	require.Positive(tx.BlockHeight, "deposit %s is not mined", txHash)
 
-	height, err := ethereum.RPCGetBlockHeight(ctx, rpc)
-	require.NoError(err)
+	// Replay at the first finalized deposit block. The fixture has since
+	// executed a transfer, so its current nonce no longer represents setup.
+	const height = 99139636
 	require.GreaterOrEqual(uint64(height), tx.BlockHeight)
-	confirmations := uint64(height) - tx.BlockHeight + 1
-	require.True(ethereum.CheckFinalization(confirmations, safe.Chain), "deposit %s has only %d confirmations", txHash, confirmations)
-	block, err := ethereum.RPCGetBlockByHeight(ctx, rpc, height)
+	require.True(ethereum.CheckFinalization(height-tx.BlockHeight+1, safe.Chain))
+	account, err := ethereum.LoadAtomicSafe(safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
 	require.NoError(err)
-	testEthereumUpdateNetworkStatus(ctx, require, node, int(height), strings.TrimPrefix(block.Hash, "0x"))
+	err = account.VerifyAt(ctx, rpc, height)
+	require.NoError(err, "verify atomic Safe %s at block %d", safe.Address, height)
+	testEthereumUpdateNetworkStatus(ctx, require, node, height, "5fb3bec7fe881c10745b949a3572e3eb984717b3afcb40393c9f6677b135efa1")
 
 	trace, err := ethereum.RPCDebugTraceTransactionByHash(ctx, rpc, txHash)
 	require.NoError(err)
