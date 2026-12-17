@@ -8,7 +8,7 @@ Mixin Safe Signer is a computation intensive software, and utilizes parallelizat
 
 Mixin Safe Keeper requires less computation, so a CPU with 2 cores is sufficient.
 
-For software environment, both Mixin Safe Signer and Safe Keeper are tested on Ubuntu 22.04 and the Go version required by [`go.mod`](go.mod) (currently 1.27.3).
+Mixin Safe Signer and Safe Keeper are tested on Ubuntu 22.04 with the Go version specified in [`go.mod`](go.mod).
 
 The configuration and MVM examples below describe an older deployment. For current configuration fields, use [`config/example.toml`](config/example.toml); mainnet and testnet membership and contract settings are validated in [`config/reader.go`](config/reader.go).
 
