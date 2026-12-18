@@ -41,26 +41,30 @@ func getSafeStatus(safe *store.Safe, account *Account) string {
 	return "approved"
 }
 
-func (node *Node) keeperSaveAccountProposal(ctx context.Context, chain byte, extra []byte, createdAt time.Time) error {
-	logger.Printf("node.keeperSaveAccountProposal(%d, %x, %s)", chain, extra, createdAt)
-	var address, chainId string
+func parseAddressFromExtra(chain byte, extra []byte) (string, error) {
 	switch chain {
 	case common.SafeChainBitcoin, common.SafeChainLitecoin:
 		wsa, err := bitcoin.UnmarshalWitnessScriptAccount(extra)
 		if err != nil {
-			return err
+			return "", err
 		}
-		address = wsa.Address
-		_, chainId, _ = node.bitcoinParams(chain)
+		return wsa.Address, nil
 	case common.SafeChainEthereum, common.SafeChainPolygon:
 		gs, err := ethereum.UnmarshalGnosisSafe(extra)
 		if err != nil {
-			return err
+			return "", err
 		}
-		address = gs.Address
-		_, chainId, _ = node.ethereumParams(chain)
+		return gs.Address, nil
 	default:
 		panic(chain)
+	}
+}
+
+func (node *Node) keeperSaveAccountProposal(ctx context.Context, chain byte, extra []byte, createdAt time.Time) error {
+	logger.Printf("node.keeperSaveAccountProposal(%d, %x, %s)", chain, extra, createdAt)
+	address, err := parseAddressFromExtra(chain, extra)
+	if err != nil {
+		return err
 	}
 	sp, err := node.keeperStore.ReadSafeProposalByAddress(ctx, address)
 	if err != nil {
@@ -73,6 +77,7 @@ func (node *Node) keeperSaveAccountProposal(ctx context.Context, chain byte, ext
 		return fmt.Errorf("inconsistent chain between SafeProposal and keeper response: %d, %d", sp.Chain, chain)
 	}
 
+	chainId := common.SafeChainAssetId(chain)
 	_, err = node.checkOrDeployKeeperBond(ctx, chain, chainId, "", sp.Holder, sp.Address)
 	logger.Printf("node.checkOrDeployKeeperBond(%s, %s) => %v", chainId, sp.Holder, err)
 	if err != nil {

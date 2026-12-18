@@ -1,6 +1,7 @@
 package observer
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -352,6 +353,47 @@ func (node *Node) handleTransactionApprovalPayment(ctx context.Context, s *mixin
 	return true, node.holderPayTransactionApproval(ctx, approval.Chain, s.Memo)
 }
 
+// Keeper returns the original payment even if the fee or its asset changed before approval.
+func (node *Node) checkAccountApprovalPayment(ctx context.Context, op *common.Operation, s *mixin.SafeSnapshot, data []byte) (bool, error) {
+	chain := common.SafeCurveChain(op.Curve)
+	var proposalAction byte
+	switch chain {
+	case common.SafeChainBitcoin, common.SafeChainLitecoin:
+		if op.Type != common.ActionBitcoinSafeApproveAccount {
+			return false, nil
+		}
+		proposalAction = common.ActionBitcoinSafeProposeAccount
+	case common.SafeChainEthereum, common.SafeChainPolygon:
+		if op.Type != common.ActionEthereumSafeApproveAccount {
+			return false, nil
+		}
+		proposalAction = common.ActionEthereumSafeProposeAccount
+	}
+	address, err := parseAddressFromExtra(chain, data)
+	if err != nil {
+		return false, err
+	}
+	sp, err := node.keeperStore.ReadSafeProposalByAddress(ctx, address)
+	if err != nil {
+		return false, err
+	}
+	if sp == nil {
+		return false, fmt.Errorf("missing proposal for %s", address)
+	}
+	if sp.Chain != chain || !bytes.Equal(sp.Extra, data) {
+		return false, nil
+	}
+	req, err := node.keeperStore.ReadRequest(ctx, sp.RequestId)
+	if err != nil {
+		return false, err
+	}
+	if req == nil {
+		return false, fmt.Errorf("missing account proposal request %s", sp.RequestId)
+	}
+	return req.Action == proposalAction && req.Curve == op.Curve && req.Holder == sp.Holder &&
+		s.AssetID == req.AssetId && s.Amount.Equal(req.Amount), nil
+}
+
 func (node *Node) handleKeeperResponse(ctx context.Context, s *mixin.SafeSnapshot) (bool, error) {
 	_, m := mtg.DecodeMixinExtraBase64(s.Memo)
 	logger.Printf("node.handleKeeperResponse(%v) => %v", s, m)
@@ -365,31 +407,15 @@ func (node *Node) handleKeeperResponse(ctx context.Context, s *mixin.SafeSnapsho
 		return false, err
 	}
 	chain := common.SafeCurveChain(op.Curve)
-	params, err := node.keeperStore.ReadLatestOperationParams(ctx, chain, s.CreatedAt)
-	if err != nil || params == nil {
-		return false, err
-	}
-
-	switch s.AssetID {
-	case node.conf.AssetId:
-		switch op.Type {
-		case common.ActionBitcoinSafeApproveAccount, common.ActionEthereumSafeApproveAccount:
+	accountApproval := op.Type == common.ActionBitcoinSafeApproveAccount || op.Type == common.ActionEthereumSafeApproveAccount
+	if !accountApproval {
+		if s.AssetID != node.conf.AssetId || s.Amount.Cmp(decimal.NewFromInt(1)) < 0 {
 			return false, nil
 		}
-		if s.Amount.Cmp(decimal.NewFromInt(1)) < 0 {
-			return false, nil
+		params, err := node.keeperStore.ReadLatestOperationParams(ctx, chain, s.CreatedAt)
+		if err != nil || params == nil {
+			return false, err
 		}
-	case params.OperationPriceAsset:
-		switch op.Type {
-		case common.ActionBitcoinSafeApproveAccount, common.ActionEthereumSafeApproveAccount:
-		default:
-			return false, nil
-		}
-		if s.Amount.Cmp(params.OperationPriceAmount) < 0 {
-			return false, nil
-		}
-	default:
-		return false, nil
 	}
 
 	rid := uuid.Must(uuid.FromBytes(op.Extra)).String()
@@ -397,11 +423,20 @@ func (node *Node) handleKeeperResponse(ctx context.Context, s *mixin.SafeSnapsho
 	if err != nil {
 		return false, err
 	}
+	if tx == nil {
+		return false, fmt.Errorf("missing keeper storage transaction %s", rid)
+	}
 	// FIXME should check transaction references and read kernel storage transaction
 	data, _ := hex.DecodeString(tx.Extra)
 	data, err = common.Base91Decode(string(data))
 	if err != nil || len(data) < 32 {
 		panic(fmt.Errorf("common.Base91Decode(%s) => %d %v", m, len(data), err))
+	}
+	if accountApproval {
+		valid, err := node.checkAccountApprovalPayment(ctx, op, s, data)
+		if err != nil || !valid {
+			return false, err
+		}
 	}
 
 	switch op.Type {
