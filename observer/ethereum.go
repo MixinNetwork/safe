@@ -58,19 +58,35 @@ func (node *Node) deployEthereumGnosisSafeAccount(ctx context.Context, data []by
 	if err != nil {
 		return fmt.Errorf("ethereum.UnmarshalGnosisSafe(%x) => %v", data, err)
 	}
-	sp, err := node.keeperStore.ReadSafeProposalByAddress(ctx, gs.Address)
-	if err != nil {
-		return fmt.Errorf("keeperStore.ReadSafeProposalByAddress(%s) => %v", gs.Address, err)
-	}
-	safe, err := node.keeperStore.ReadSafe(ctx, sp.Holder)
+	safe, err := node.keeperStore.ReadSafeByAddress(ctx, gs.Address)
 	if err != nil || safe == nil || safe.State != common.RequestStateDone {
-		return fmt.Errorf("keeperStore.ReadSafe(%s) => %v %v", gs.Address, safe, err)
+		return fmt.Errorf("keeperStore.ReadSafeByAddress(%s) => %v %v", gs.Address, safe, err)
+	}
+	if !bytes.Equal(safe.Extra, data) {
+		return fmt.Errorf("inconsistent keeper response for safe %s", gs.Address)
 	}
 	rpc, ethereumAssetId, _ := node.ethereumParams(safe.Chain)
-	_, err = node.checkOrDeployKeeperBond(ctx, safe.Chain, ethereumAssetId, "", sp.Holder, sp.Address)
-	logger.Printf("node.checkOrDeployKeeperBond(%s, %s) => %v", ethereumAssetId, sp.Holder, err)
+	_, err = node.checkOrDeployKeeperBond(ctx, safe.Chain, ethereumAssetId, "", safe.Holder, safe.Address)
+	logger.Printf("node.checkOrDeployKeeperBond(%s, %s) => %v", ethereumAssetId, safe.Holder, err)
 	if err != nil {
 		return err
+	}
+	if gs.Version == ethereum.SafeVersionAtomic {
+		account, err := node.store.ReadAccount(ctx, safe.Address)
+		if err != nil {
+			return err
+		}
+		if account == nil {
+			return fmt.Errorf("missing atomic account %s", safe.Address)
+		}
+		if account.DeployedAt.Valid {
+			return nil
+		}
+		err = ethereum.GetOrDeployAtomicSafe(ctx, rpc, node.conf.EVMKey, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
+		if err != nil {
+			return err
+		}
+		return node.store.MarkAccountDeployed(ctx, safe.Address)
 	}
 
 	tx, err := node.keeperStore.ReadTransaction(ctx, gs.RequestHash)
@@ -298,6 +314,10 @@ func (node *Node) ethereumConfirmPendingDeposit(ctx context.Context, deposit *De
 	}
 	safe, err := node.keeperStore.ReadSafe(ctx, deposit.Holder)
 	if err != nil || safe == nil {
+		return err
+	}
+	account, err := node.store.ReadAccount(ctx, safe.Address)
+	if err != nil || account == nil || !account.DeployedAt.Valid {
 		return err
 	}
 	bonded, err := node.checkOrDeployKeeperBond(ctx, deposit.Chain, deposit.AssetId, asset.AssetKey, deposit.Holder, safe.Address)

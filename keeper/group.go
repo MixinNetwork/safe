@@ -100,7 +100,7 @@ func (node *Node) getActionRole(act byte) byte {
 		return common.RequestRoleObserver
 	case common.ActionObserverHolderDeposit:
 		return common.RequestRoleObserver
-	case common.ActionObserverSetOperationParams:
+	case common.ActionObserverSetOperationParams, common.ActionObserverEnableEVMAtomic:
 		return common.RequestRoleObserver
 	case common.ActionMigrateSafeToken:
 		return common.RequestRoleHolder
@@ -187,6 +187,8 @@ func (node *Node) processRequest(ctx context.Context, req *common.Request) ([]*m
 		return node.CreateHolderDeposit(ctx, req)
 	case common.ActionObserverSetOperationParams:
 		return node.writeOperationParams(ctx, req)
+	case common.ActionObserverEnableEVMAtomic:
+		return node.processEnableEVMAtomic(ctx, req)
 	case common.ActionMigrateSafeToken:
 		return node.checkSafeTokenMigration(ctx, req)
 	case common.ActionBitcoinSafeProposeAccount:
@@ -220,6 +222,19 @@ func (node *Node) processRequest(ctx context.Context, req *common.Request) ([]*m
 	default:
 		panic(req.Action)
 	}
+}
+
+func (node *Node) processEnableEVMAtomic(ctx context.Context, req *common.Request) ([]*mtg.Transaction, string) {
+	if !req.IsEVMAtomicActivation() || req.Id != common.EVMAtomicActivationID(node.conf.AppId) {
+		return node.failRequest(ctx, req, "")
+	}
+
+	err := node.store.FinishRequest(ctx, req)
+	if err != nil {
+		panic(err)
+	}
+	logger.Printf("EVM atomic deployment activated by %s at sequence %d", req.Id, req.Sequence)
+	return nil, ""
 }
 
 func (node *Node) processKeyAdd(ctx context.Context, req *common.Request) ([]*mtg.Transaction, string) {

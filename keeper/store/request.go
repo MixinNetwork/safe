@@ -70,6 +70,14 @@ func (s *SQLite3Store) ReadRequest(ctx context.Context, id string) (*common.Requ
 }
 
 func (s *SQLite3Store) FailRequest(ctx context.Context, req *common.Request, compaction string, txs []*mtg.Transaction) error {
+	return s.finishRequest(ctx, req, common.RequestStateFailed, compaction, txs)
+}
+
+func (s *SQLite3Store) FinishRequest(ctx context.Context, req *common.Request) error {
+	return s.finishRequest(ctx, req, common.RequestStateDone, "", nil)
+}
+
+func (s *SQLite3Store) finishRequest(ctx context.Context, req *common.Request, state int, compaction string, txs []*mtg.Transaction) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
@@ -80,7 +88,7 @@ func (s *SQLite3Store) FailRequest(ctx context.Context, req *common.Request, com
 	defer common.Rollback(tx)
 
 	err = s.execOne(ctx, tx, "UPDATE requests SET state=?, updated_at=? WHERE request_id=? AND state=?",
-		common.RequestStateFailed, time.Now().UTC(), req.Id, common.RequestStateInitial)
+		state, time.Now().UTC(), req.Id, common.RequestStateInitial)
 	if err != nil {
 		return fmt.Errorf("UPDATE requests %v", err)
 	}

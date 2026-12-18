@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	bot "github.com/MixinNetwork/bot-api-go-client/v4"
 	mixin "github.com/fox-one/mixin-sdk-go/v3"
@@ -62,4 +63,12 @@ func TestEnvironmentContext(t *testing.T) {
 	require.False(t, CheckTestEnvironment(context.WithValue(ctx, contextKeyEnvironment, 1)))
 	require.False(t, CheckTestEnvironment(context.WithValue(ctx, contextKeyEnvironment, "production")))
 	require.True(t, CheckTestEnvironment(EnableTestEnvironment(ctx)))
+}
+
+func TestWaitOrDone(t *testing.T) {
+	require.False(t, WaitOrDone(t.Context(), 0))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.True(t, WaitOrDone(ctx, time.Hour))
 }

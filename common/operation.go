@@ -2,6 +2,7 @@ package common
 
 import (
 	"encoding/hex"
+	"fmt"
 
 	"github.com/MixinNetwork/mixin/common"
 	"github.com/gofrs/uuid/v5"
@@ -151,5 +152,8 @@ func readUUID(dec *common.Decoder) (string, error) {
 		return "", err
 	}
 	id, err := uuid.FromBytes(b[:])
+	if err != nil || id == uuid.Nil {
+		return "", fmt.Errorf("invalid uuid: %v %v", id, err)
+	}
 	return id.String(), err
 }

@@ -13,9 +13,10 @@ import (
 	mc "github.com/MixinNetwork/mixin/common"
 	"github.com/MixinNetwork/mixin/logger"
 	"github.com/MixinNetwork/safe/apps/bitcoin"
+	"github.com/MixinNetwork/safe/apps/ethereum/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/math"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 )
@@ -24,7 +25,15 @@ import (
 // with safe guard to do time lock of observer
 // with deploy2 to determine exact contract address
 
+const (
+	SafeVersionLegacy = 1
+	SafeVersionAtomic = 2
+	atomicPrefix      = "MSA"
+)
+
 type GnosisSafe struct {
+	Version     byte
+	SetupHash   string
 	Sequence    uint32
 	Address     string
 	RequestHash string
@@ -32,14 +41,39 @@ type GnosisSafe struct {
 
 func (gs *GnosisSafe) Marshal() []byte {
 	enc := mc.NewEncoder()
+	hash := gs.RequestHash
+	switch gs.Version {
+	case SafeVersionLegacy:
+	case SafeVersionAtomic:
+		enc.Write([]byte(atomicPrefix))
+		enc.Write([]byte{gs.Version})
+		hash = gs.SetupHash
+	default:
+		panic(gs.Version)
+	}
 	enc.WriteUint32(gs.Sequence)
 	bitcoin.WriteBytes(enc, []byte(gs.Address))
-	bitcoin.WriteBytes(enc, []byte(gs.RequestHash))
+	bitcoin.WriteBytes(enc, []byte(hash))
 	return enc.Bytes()
 }
 
+// IsAtomicSafe reads only the version tag from a stored proposal or account.
+func IsAtomicSafe(extra []byte) bool {
+	return len(extra) > len(atomicPrefix) && bytes.HasPrefix(extra, []byte(atomicPrefix)) && extra[len(atomicPrefix)] == SafeVersionAtomic
+}
+
 func UnmarshalGnosisSafe(extra []byte) (*GnosisSafe, error) {
-	dec := mc.NewDecoder(extra)
+	// Only stored proposals carry a version. Legacy records start with a
+	// 32-bit timelock of at most 8760 hours, so the prefix is unambiguous.
+	version := byte(SafeVersionLegacy)
+	payload := extra
+	if tagged, ok := bytes.CutPrefix(extra, []byte(atomicPrefix)); ok {
+		if len(tagged) == 0 || tagged[0] != SafeVersionAtomic {
+			return nil, fmt.Errorf("unsupported safe version")
+		}
+		version, payload = tagged[0], tagged[1:]
+	}
+	dec := mc.NewDecoder(payload)
 	sequence, err := dec.ReadUint32()
 	if err != nil {
 		return nil, err
@@ -52,11 +86,18 @@ func UnmarshalGnosisSafe(extra []byte) (*GnosisSafe, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &GnosisSafe{
-		Sequence:    sequence,
-		Address:     string(addr),
-		RequestHash: string(hash),
-	}, nil
+	gs := &GnosisSafe{Version: version, Sequence: sequence, Address: string(addr)}
+	if version == SafeVersionAtomic {
+		gs.SetupHash = string(hash)
+	} else {
+		gs.RequestHash = string(hash)
+	}
+	_, err = hex.DecodeString(string(hash))
+	if err != nil || len(hash) != 64 || len(addr) != 42 || !common.IsHexAddress(gs.Address) ||
+		sequence == 0 || sequence > uint32(TimeLockMaximum/time.Hour) || !bytes.Equal(gs.Marshal(), extra) {
+		return nil, fmt.Errorf("invalid safe account encoding")
+	}
+	return gs, nil
 }
 
 func BuildGnosisSafe(ctx context.Context, rpc, holder, signer, observer, rid string, lock time.Duration, chain byte) (*GnosisSafe, *SafeTransaction, error) {
@@ -80,6 +121,7 @@ func BuildGnosisSafe(ctx context.Context, rpc, holder, signer, observer, rid str
 	}
 
 	return &GnosisSafe{
+		Version:     SafeVersionLegacy,
 		Sequence:    uint32(sequence),
 		Address:     safeAddress,
 		RequestHash: t.RequestHash,
@@ -176,54 +218,37 @@ func CheckSafeAccountDeployed(ctx context.Context, chainId int64, rpc, address s
 func GetSafeAccountAddress(owners []string, threshold int64) common.Address {
 	sort.Slice(owners, func(i, j int) bool { return common.HexToAddress(owners[i]).Cmp(common.HexToAddress(owners[j])) == -1 })
 
-	this, err := hex.DecodeString(EthereumSafeProxyFactoryAddress[2:])
-	if err != nil {
-		panic(err)
-	}
+	return predictSafeAddress(getInitializer(owners, threshold))
+}
 
-	initializer := getInitializer(owners, threshold)
-	nonce := new(big.Int)
-	nonce.SetString(predeterminedSaltNonce[2:], 16)
-	encodedNonce := packSaltArguments(nonce)
-	salt := crypto.Keccak256(initializer)
-	salt = append(salt, encodedNonce...)
-	salt = crypto.Keccak256(salt)
-
-	code, err := hex.DecodeString(accountContractCode[2:])
-	if err != nil {
-		panic(err)
-	}
-	code = append(code, packSafeArguments(EthereumSafeL2Address)...)
-
-	input := []byte{0xff}
-	input = append(input, this...)
-	input = append(input, math.U256Bytes(new(big.Int).SetBytes(salt))...)
-	input = append(input, crypto.Keccak256(code)...)
-	return common.BytesToAddress(crypto.Keccak256(input))
+func predictSafeAddress(initializer []byte) common.Address {
+	salt := crypto.Keccak256Hash(crypto.Keccak256(initializer), common.FromHex(predeterminedSaltNonce))
+	code := append(common.FromHex(accountContractCode), packSafeArguments(EthereumSafeL2Address)...)
+	return crypto.CreateAddress2(common.HexToAddress(EthereumSafeProxyFactoryAddress), salt, crypto.Keccak256(code))
 }
 
 func DeploySafeAccount(ctx context.Context, rpc, key string, chainId int64, owners []string, threshold int64) error {
-	initializer := getInitializer(owners, threshold)
-	nonce := new(big.Int)
-	nonce.SetString(predeterminedSaltNonce[2:], 16)
-
-	conn, factoryAbi, err := factoryInit(ctx, rpc)
+	conn, factory, err := factoryInit(ctx, rpc)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	_, err = deploySafeProxy(ctx, conn, factory, key, chainId, getInitializer(owners, threshold))
+	return err
+}
 
+func deploySafeProxy(ctx context.Context, conn *ethclient.Client, factory *abi.ProxyFactory, key string, chainId int64, initializer []byte) (*types.Receipt, error) {
 	signer, err := SignerInit(ctx, conn, key, chainId)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	t, err := factoryAbi.CreateProxyWithNonce(signer, common.HexToAddress(EthereumSafeL2Address), initializer, nonce)
+	nonce := new(big.Int).SetBytes(common.FromHex(predeterminedSaltNonce))
+	t, err := factory.CreateProxyWithNonce(signer, common.HexToAddress(EthereumSafeL2Address), initializer, nonce)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = WaitMinedSuccess(ctx, conn, t)
-	return err
+	// The factory binding has already submitted the deployment transaction.
+	return WaitMinedSuccess(ctx, conn, t)
 }
 
 func GetSafeLastTxTime(ctx context.Context, chainId int64, rpc, address string) (time.Time, error) {

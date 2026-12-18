@@ -20,8 +20,10 @@ import (
 	"github.com/MixinNetwork/safe/apps/ethereum"
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/common/abi"
+	"github.com/MixinNetwork/safe/keeper/store"
 	"github.com/MixinNetwork/safe/mtg"
 	"github.com/MixinNetwork/safe/signer"
+	"github.com/MixinNetwork/safe/util"
 	"github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
@@ -57,6 +59,10 @@ const (
 )
 
 var sequence uint64 = 5000000
+
+func init() {
+	util.SetTestUserAgent("Keeper")
+}
 
 func TestBitcoinKeeper(t *testing.T) {
 	require := require.New(t)
@@ -1555,19 +1561,30 @@ func testDeployBondContract(ctx context.Context, require *require.Assertions, no
 	safe, err := node.store.ReadSafeByAddress(ctx, addr)
 	require.NoError(err)
 	require.NotNil(safe)
+	bond := testDeployBondContractForHolder(ctx, require, node, safe.Holder, assetId, os.Getenv("MVM_DEPLOYER"))
+	return bond.AssetId
+}
+
+// Observer can deploy the bond from a proposal before Keeper has saved the Safe.
+func testDeployBondContractForHolder(ctx context.Context, require *require.Assertions, node *Node, holder, assetId, deployer string) *store.Asset {
 	asset, err := node.fetchAssetMeta(ctx, assetId)
 	require.NoError(err)
 	require.NotNil(asset)
-	err = abi.GetOrDeployFactoryAsset(ctx, node.conf.PolygonRPC, os.Getenv("MVM_DEPLOYER"), asset.AssetId, asset.Symbol, asset.Name, node.conf.PolygonKeeperDepositEntry, safe.Holder)
+	require.Equal(assetId, asset.AssetId)
+	err = abi.GetOrDeployFactoryAsset(ctx, node.conf.PolygonRPC, deployer, asset.AssetId, asset.Symbol, asset.Name, node.conf.PolygonKeeperDepositEntry, holder)
 	require.Nil(err)
-	bond := abi.GetFactoryAssetAddress(node.conf.PolygonKeeperDepositEntry, assetId, asset.Symbol, asset.Name, safe.Holder)
-	assetKey := strings.ToLower(bond.String())
+
+	addr := abi.GetFactoryAssetAddress(node.conf.PolygonKeeperDepositEntry, assetId, asset.Symbol, asset.Name, holder)
+	assetKey := strings.ToLower(addr.String())
 	err = ethereum.VerifyAssetKey(assetKey)
 	require.Nil(err)
-	asset, err = node.fetchAssetMeta(ctx, ethereum.GenerateAssetId(common.SafeChainPolygon, assetKey))
-	require.NoError(err)
-	require.NotNil(asset)
-	return asset.AssetId
+	bondId := ethereum.GenerateAssetId(common.SafeChainPolygon, assetKey)
+	logger.Printf("Looking up deployed bond %s on Mixin, asset ID %s", addr, bondId)
+	bond, err := node.fetchAssetMeta(ctx, bondId)
+	require.NoError(err, "load deployed bond %s from Mixin", bondId)
+	require.NotNil(bond)
+	require.Equal(bondId, bond.AssetId)
+	return bond
 }
 
 func testBuildNode(ctx context.Context, require *require.Assertions, root string) (*Node, *mtg.SQLite3Store) {

@@ -1053,12 +1053,7 @@ func viewPendingBalances(txs []*store.Transaction) map[string]*AssetBalance {
 }
 
 func (node *Node) renderAccount(ctx context.Context, w http.ResponseWriter, r *http.Request, sp *store.SafeProposal) {
-	status, err := node.getSafeStatus(ctx, sp.RequestId)
-	if err != nil {
-		common.RenderError(w, r, err)
-		return
-	}
-	safe, err := node.keeperStore.ReadSafe(r.Context(), sp.Holder)
+	safe, err := node.keeperStore.ReadSafeByAddress(ctx, sp.Address)
 	if err != nil {
 		common.RenderError(w, r, err)
 		return
@@ -1103,7 +1098,7 @@ func (node *Node) renderAccount(ctx context.Context, w http.ResponseWriter, r *h
 			"script":        hex.EncodeToString(wsa.Script),
 			"keys":          node.viewSafeXPubs(r.Context(), sp),
 			"safe_asset_id": safeAssetId,
-			"state":         status,
+			"state":         getSafeStatus(safe, nil),
 		})
 	case common.SafeChainPolygon, common.SafeChainEthereum:
 		balances, err := node.keeperStore.ReadAllEthereumTokenBalances(r.Context(), sp.Address)
@@ -1125,6 +1120,11 @@ func (node *Node) renderAccount(ctx context.Context, w http.ResponseWriter, r *h
 			common.RenderError(w, r, err)
 			return
 		}
+		account, err := node.store.ReadAccount(ctx, sp.Address)
+		if err != nil {
+			common.RenderError(w, r, err)
+			return
+		}
 		common.RenderJSON(w, r, http.StatusOK, map[string]any{
 			"chain":            sp.Chain,
 			"id":               sp.RequestId,
@@ -1134,7 +1134,7 @@ func (node *Node) renderAccount(ctx context.Context, w http.ResponseWriter, r *h
 			"nonce":            nonce,
 			"keys":             node.viewSafeXPubs(r.Context(), sp),
 			"safe_asset_id":    safeAssetId,
-			"state":            status,
+			"state":            getSafeStatus(safe, account),
 		})
 	default:
 		common.RenderJSON(w, r, http.StatusNotFound, map[string]any{"error": "chain"})

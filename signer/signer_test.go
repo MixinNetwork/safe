@@ -19,10 +19,15 @@ import (
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/mtg"
 	"github.com/MixinNetwork/safe/saver"
+	"github.com/MixinNetwork/safe/util"
 	"github.com/gofrs/uuid/v5"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
+
+func init() {
+	util.SetTestUserAgent("Signer")
+}
 
 func TestCMPSigner(t *testing.T) {
 	require := require.New(t)

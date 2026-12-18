@@ -21,54 +21,63 @@ import (
 	"github.com/gofrs/uuid/v5"
 )
 
-func (node *Node) getSafeStatus(ctx context.Context, proposalId string) (string, error) {
-	sp, err := node.keeperStore.ReadSafeProposal(ctx, proposalId)
-	if err != nil || sp == nil {
-		return "", err
+func getSafeStatus(safe *store.Safe, account *Account) string {
+	if safe == nil {
+		return "proposed"
 	}
-	safe, err := node.keeperStore.ReadSafeByAddress(ctx, sp.Address)
-	if err != nil || safe == nil {
-		return "proposed", err
-	}
-	switch int(safe.State) {
+	switch safe.State {
 	case common.RequestStateFailed:
-		return "failed", nil
+		return "failed"
 	case common.RequestStatePending:
-		return "pending", nil
+		return "pending"
+	}
+	// Keeper approval can precede confirmation of the atomic deployment.
+	switch safe.Chain {
+	case common.SafeChainEthereum, common.SafeChainPolygon:
+		if ethereum.IsAtomicSafe(safe.Extra) && (account == nil || !account.DeployedAt.Valid) {
+			return "pending"
+		}
+	}
+	return "approved"
+}
+
+func parseAddressFromExtra(chain byte, extra []byte) (string, error) {
+	switch chain {
+	case common.SafeChainBitcoin, common.SafeChainLitecoin:
+		wsa, err := bitcoin.UnmarshalWitnessScriptAccount(extra)
+		if err != nil {
+			return "", err
+		}
+		return wsa.Address, nil
+	case common.SafeChainEthereum, common.SafeChainPolygon:
+		gs, err := ethereum.UnmarshalGnosisSafe(extra)
+		if err != nil {
+			return "", err
+		}
+		return gs.Address, nil
 	default:
-		return "approved", nil
+		panic(chain)
 	}
 }
 
 func (node *Node) keeperSaveAccountProposal(ctx context.Context, chain byte, extra []byte, createdAt time.Time) error {
 	logger.Printf("node.keeperSaveAccountProposal(%d, %x, %s)", chain, extra, createdAt)
-	var address, chainId string
-	switch chain {
-	case common.SafeChainBitcoin, common.SafeChainLitecoin:
-		wsa, err := bitcoin.UnmarshalWitnessScriptAccount(extra)
-		if err != nil {
-			return err
-		}
-		address = wsa.Address
-		_, chainId, _ = node.bitcoinParams(chain)
-	case common.SafeChainEthereum, common.SafeChainPolygon:
-		gs, err := ethereum.UnmarshalGnosisSafe(extra)
-		if err != nil {
-			return err
-		}
-		address = gs.Address
-		_, chainId, _ = node.ethereumParams(chain)
-	default:
-		panic(chain)
+	address, err := parseAddressFromExtra(chain, extra)
+	if err != nil {
+		return err
 	}
 	sp, err := node.keeperStore.ReadSafeProposalByAddress(ctx, address)
 	if err != nil {
 		return err
 	}
+	if sp == nil {
+		return fmt.Errorf("missing proposal for %s", address)
+	}
 	if sp.Chain != chain {
 		return fmt.Errorf("inconsistent chain between SafeProposal and keeper response: %d, %d", sp.Chain, chain)
 	}
 
+	chainId := common.SafeChainAssetId(chain)
 	_, err = node.checkOrDeployKeeperBond(ctx, chain, chainId, "", sp.Holder, sp.Address)
 	logger.Printf("node.checkOrDeployKeeperBond(%s, %s) => %v", chainId, sp.Holder, err)
 	if err != nil {
@@ -138,6 +147,13 @@ func (node *Node) httpApproveSafeAccount(ctx context.Context, addr, signature st
 		sig, err = hex.DecodeString(signature)
 		if err != nil {
 			return err
+		}
+		if ethereum.IsAtomicSafe(sp.Extra) {
+			err = ethereum.VerifyAtomicApproval(ctx, sp.Holder, sp.Observer, sp.RequestId, sp.Address, sp.Timelock, sp.Chain, sig)
+			if err != nil {
+				return err
+			}
+			break
 		}
 		gs, err := ethereum.UnmarshalGnosisSafe(sp.Extra)
 		logger.Printf("ethereum.UnmarshalGnosisSafe(%s) => %v %v", hex.EncodeToString(sp.Extra), gs, err)
