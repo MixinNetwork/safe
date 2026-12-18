@@ -103,6 +103,7 @@ func TestCoverageKeeperRolesLifecycleAndStoreHelpers(t *testing.T) {
 		common.ActionObserverUpdateNetworkStatus:           common.RequestRoleObserver,
 		common.ActionObserverHolderDeposit:                 common.RequestRoleObserver,
 		common.ActionObserverSetOperationParams:            common.RequestRoleObserver,
+		common.ActionObserverEnableEVMAtomic:               common.RequestRoleObserver,
 		common.ActionMigrateSafeToken:                      common.RequestRoleHolder,
 		common.ActionBitcoinSafeProposeAccount:             common.RequestRoleHolder,
 		common.ActionEthereumSafeProposeAccount:            common.RequestRoleHolder,

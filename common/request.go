@@ -40,6 +40,7 @@ const (
 	ActionObserverUpdateNetworkStatus = 103
 	ActionObserverHolderDeposit       = 104
 	ActionObserverSetOperationParams  = 106
+	ActionObserverEnableEVMAtomic     = 107
 
 	// For all Bitcoin like chains
 	ActionBitcoinSafeProposeAccount            = 110
@@ -98,6 +99,16 @@ type AccountProposal struct {
 	Threshold byte
 	Timelock  time.Duration
 	Observer  string
+}
+
+// One ordered Observer request activates atomic deployment for both EVM chains.
+func EVMAtomicActivationID(keeperAppID string) string {
+	return UniqueId("ActionObserverEnableEVMAtomic", keeperAppID)
+}
+
+func (r *Request) IsEVMAtomicActivation() bool {
+	return r.Role == RequestRoleObserver && r.Action == ActionObserverEnableEVMAtomic &&
+		r.Curve == CurveSecp256k1ECDSAEthereum && r.ExtraHEX == "" && r.Sequence > 0
 }
 
 func (req *Request) Operation() *Operation {

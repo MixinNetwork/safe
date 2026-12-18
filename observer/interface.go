@@ -8,6 +8,7 @@ import (
 
 type Configuration struct {
 	KeeperAppId                 string      `toml:"keeper-app-id"`
+	EnableEVMAtomic             bool        `toml:"enable-evm-atomic"`
 	StoreDir                    string      `toml:"store-dir"`
 	PrivateKey                  string      `toml:"private-key"`
 	Timestamp                   int64       `toml:"timestamp"`

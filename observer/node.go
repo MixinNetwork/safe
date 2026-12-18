@@ -66,6 +66,12 @@ func (node *Node) Boot(ctx context.Context) {
 			panic(fmt.Errorf("MultiSendCallOnly check failed on EVM chain %d: %w", ethereum.GetEvmChainID(int64(chain)), err))
 		}
 	}
+	if node.conf.EnableEVMAtomic {
+		err := node.enableEVMAtomic(ctx)
+		if err != nil {
+			panic(err)
+		}
+	}
 
 	for _, chain := range []byte{
 		common.SafeChainBitcoin,
@@ -98,6 +104,22 @@ func (node *Node) Boot(ctx context.Context) {
 	go node.safeKeyLoop(ctx, common.SafeChainEthereum)
 	go node.sendAccountApprovals(ctx)
 	node.snapshotsLoop(ctx)
+}
+
+func (node *Node) enableEVMAtomic(ctx context.Context) error {
+	id := common.EVMAtomicActivationID(node.conf.KeeperAppId)
+	req, err := node.keeperStore.ReadRequest(ctx, id)
+	if err != nil {
+		return err
+	}
+	if req != nil {
+		if !req.IsEVMAtomicActivation() || req.State == common.RequestStateFailed {
+			return fmt.Errorf("invalid EVM atomic activation request %s", id)
+		}
+		logger.Printf("EVM atomic activation %s at sequence %d: %s", id, req.Sequence, common.StateName(int(req.State)))
+		return nil
+	}
+	return node.sendKeeperResponse(ctx, node.bitcoinDummyHolder(), common.ActionObserverEnableEVMAtomic, common.SafeChainEthereum, id, nil)
 }
 
 func (node *Node) sendPriceInfo(ctx context.Context, chain byte) error {

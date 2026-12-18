@@ -443,6 +443,36 @@ func (node *Node) closeEthereumAccountWithHolder(ctx context.Context, req *commo
 	return txs, ""
 }
 
+// The activation and the proposal are ordered by the same MTG. Approvals always
+// use the version saved in the proposal, even when they arrive after activation.
+func buildEthereumAccountProposal(ctx context.Context, req, activation *common.Request, signer, observer string, timelock time.Duration) (*ethereum.GnosisSafe, *store.Transaction, error) {
+	chain := common.SafeCurveChain(req.Curve)
+	if activation != nil && activation.IsEVMAtomicActivation() && activation.State == common.RequestStateDone && req.Sequence > activation.Sequence {
+		setup, err := ethereum.BuildAtomicSetup(req.Holder, signer, observer, req.Id, timelock, chain)
+		if err != nil {
+			return nil, nil, err
+		}
+		return setup.Account(), nil, nil
+	}
+
+	gs, guard, err := ethereum.BuildGnosisSafe(ctx, "", req.Holder, signer, observer, req.Id, timelock, chain)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx := &store.Transaction{
+		TransactionHash: guard.RequestHash,
+		RawTransaction:  hex.EncodeToString(guard.Marshal()),
+		Holder:          req.Holder,
+		Chain:           chain,
+		AssetId:         common.SafeChainAssetId(chain),
+		State:           common.RequestStateInitial,
+		RequestId:       req.Id,
+		CreatedAt:       req.CreatedAt,
+		UpdatedAt:       req.CreatedAt,
+	}
+	return gs, tx, nil
+}
+
 func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *common.Request) ([]*mtg.Transaction, string) {
 	if req.Role != common.RequestRoleHolder {
 		panic(req.Role)
@@ -520,11 +550,14 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		return node.refundAndFailRequest(ctx, req, arp.Receivers, int(arp.Threshold))
 	}
 
-	setup, err := ethereum.BuildAtomicSetup(req.Holder, signer, observer, req.Id, arp.Timelock, chain)
+	activation, err := node.store.ReadRequest(ctx, common.EVMAtomicActivationID(node.conf.AppId))
+	if err != nil {
+		panic(err)
+	}
+	gs, guardTx, err := buildEthereumAccountProposal(ctx, req, activation, signer, observer, arp.Timelock)
 	if err != nil {
 		return node.refundAndFailRequest(ctx, req, arp.Receivers, int(arp.Threshold))
 	}
-	gs := setup.Account()
 	old, err = node.store.ReadSafeProposalByAddress(ctx, gs.Address)
 	if err != nil {
 		panic(fmt.Errorf("store.ReadSafeProposalByAddress(%s) => %v", gs.Address, err))
@@ -563,7 +596,11 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		CreatedAt: req.CreatedAt,
 		UpdatedAt: req.CreatedAt,
 	}
-	err = node.store.WriteSafeProposalWithRequest(ctx, sp, txs, req)
+	if guardTx != nil {
+		err = node.store.WriteEthereumSafeProposalWithRequest(ctx, sp, guardTx, txs, req)
+	} else {
+		err = node.store.WriteSafeProposalWithRequest(ctx, sp, txs, req)
+	}
 	if err != nil {
 		panic(err)
 	}

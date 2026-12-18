@@ -31,10 +31,38 @@ const (
 	testEthereumAtomicDepositHash    = "0xc517a628a6e1adbd92b248224cfae8ce17eba1a496fe0398019d358f3acdae6b"
 )
 
+func testEnableEVMAtomic(ctx context.Context, require *require.Assertions, node *Node) {
+	id := common.EVMAtomicActivationID(node.conf.AppId)
+	holder := testEthereumPublicKey(testEthereumKeyDummyHolder)
+	out := testBuildObserverRequest(ctx, node, id, holder, common.ActionObserverEnableEVMAtomic, nil, common.CurveSecp256k1ECDSAEthereum)
+	testStep(ctx, require, node, out)
+
+	// A second output for the same activation must leave the original boundary intact.
+	retry := testBuildObserverRequest(ctx, node, id, holder, common.ActionObserverEnableEVMAtomic, nil, common.CurveSecp256k1ECDSAEthereum)
+	retry.OutputId = common.UniqueId(id, "retry")
+	retry.TransactionHash = crypto.Sha256Hash([]byte(retry.OutputId)).String()
+	txs, asset := node.ProcessOutput(ctx, retry)
+	require.Empty(txs)
+	require.Empty(asset)
+	result, handled, err := node.store.ReadActionResult(ctx, retry.OutputId, id)
+	require.NoError(err)
+	require.True(handled)
+	require.NotNil(result)
+	require.Empty(result.Transactions)
+	activation, err := node.store.ReadRequest(ctx, id)
+	require.NoError(err)
+	require.NotNil(activation)
+	require.True(activation.IsEVMAtomicActivation())
+	require.EqualValues(common.RequestStateDone, activation.State)
+	require.Equal(out.Sequence, activation.Sequence)
+	sequence++
+}
+
 func TestEthereumAtomicKeeper(t *testing.T) {
 	require := require.New(t)
 	t.Log("Preparing Keeper keys and Polygon account proposal")
 	ctx, node, db, mpc, signers := testEthereumPrepareKeys(t)
+	testEnableEVMAtomic(ctx, require, node)
 	observer := testEthereumPublicKey(testEthereumKeyObserver)
 	sp := testEthereumAtomicProposeAccount(ctx, require, node, mpc, observer)
 
@@ -335,6 +363,10 @@ func TestEthereumProposalKeepsStoredVersion(t *testing.T) {
 	ctx := common.EnableTestEnvironment(t.Context())
 	signer := testEthereumPublicKey(testEthereumKeyDummyHolder)
 	observer := testEthereumPublicKey(testEthereumKeyObserver)
+	activation := &common.Request{
+		Role: common.RequestRoleObserver, Action: common.ActionObserverEnableEVMAtomic,
+		Curve: common.CurveSecp256k1ECDSAEthereum, Sequence: 100, State: common.RequestStateDone,
+	}
 	for _, chain := range []byte{common.SafeChainEthereum, common.SafeChainPolygon} {
 		req := &common.Request{
 			Id: "0ca34767-3a70-4a28-afd9-51c9bce4ecf5", Holder: testEthereumPublicKey(testEthereumAtomicKeyHolder),
@@ -346,9 +378,26 @@ func TestEthereumProposalKeepsStoredVersion(t *testing.T) {
 		legacy, guard, err := ethereum.BuildGnosisSafe(ctx, "", req.Holder, signer, observer, req.Id, cfg.Timelock, chain)
 		require.NoError(t, err)
 		stored := legacy.Marshal()
-		setup, err := ethereum.BuildAtomicSetup(req.Holder, signer, observer, req.Id, cfg.Timelock, chain)
+		unconfirmed, failed := *activation, *activation
+		unconfirmed.State = common.RequestStateInitial
+		failed.State = common.RequestStateFailed
+		for _, tc := range []struct {
+			activation *common.Request
+			sequence   uint64
+		}{{nil, 101}, {&unconfirmed, 101}, {&failed, 101}, {activation, 99}, {activation, 100}} {
+			req.Sequence = tc.sequence
+			proposal, tx, err := buildEthereumAccountProposal(ctx, req, tc.activation, signer, observer, cfg.Timelock)
+			require.NoError(t, err)
+			require.NotNil(t, tx)
+			require.Equal(t, guard.RequestHash, tx.TransactionHash)
+			require.Equal(t, hex.EncodeToString(guard.Marshal()), tx.RawTransaction)
+			require.Equal(t, stored, proposal.Marshal())
+		}
+		req.Sequence = activation.Sequence + 1
+		proposal, tx, err := buildEthereumAccountProposal(ctx, req, activation, signer, observer, cfg.Timelock)
 		require.NoError(t, err)
-		account, err := ethereum.UnmarshalGnosisSafe(setup.Account().Marshal())
+		require.Nil(t, tx)
+		account, err := ethereum.UnmarshalGnosisSafe(proposal.Marshal())
 		require.NoError(t, err)
 		require.EqualValues(t, ethereum.SafeVersionAtomic, account.Version)
 		require.NotEqual(t, legacy.Address, account.Address)

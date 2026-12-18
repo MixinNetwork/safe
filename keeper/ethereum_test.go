@@ -939,8 +939,10 @@ func testEthereumPrepare(t *testing.T) (context.Context, *Node, *mtg.SQLite3Stor
 	require := require.New(t)
 	ctx, node, db, mpc, signers := testEthereumPrepareKeys(t)
 	observer := testEthereumPublicKey(testEthereumKeyObserver)
-	rid, gs := testRestoreLegacyEthereumProposal(ctx, require, node, mpc, observer)
+	rid, gs := testLegacyEthereumProposal(ctx, require, node, mpc, observer)
 	testSpareKeys(ctx, require, node, 0, 0, 0, common.CurveSecp256k1ECDSAEthereum)
+	// An outstanding legacy proposal must still complete after activation.
+	testEnableEVMAtomic(ctx, require, node)
 	testEthereumApproveAccount(ctx, require, node, rid, gs, signers, mpc, observer)
 	testSpareKeys(ctx, require, node, 0, 0, 0, common.CurveSecp256k1ECDSAEthereum)
 	for range 10 {
@@ -1299,43 +1301,12 @@ func testEthereumCancelTransaction(ctx context.Context, require *require.Asserti
 	return stx.TransactionHash
 }
 
-// These integration cases use historical Polygon deposits to a fixed V1
-// address. Resume its stored proposal and exercise the normal approval path.
-func testRestoreLegacyEthereumProposal(ctx context.Context, require *require.Assertions, node *Node, signer, observer string) (string, *ethereum.GnosisSafe) {
+func testLegacyEthereumProposal(ctx context.Context, require *require.Assertions, node *Node, signer, observer string) (string, *ethereum.GnosisSafe) {
 	id := uuid.Must(uuid.NewV4()).String()
 	holder := testEthereumPublicKey(testEthereumKeyHolder)
 	extra := testRecipient()
 	price := decimal.NewFromFloat(testAccountPriceAmount)
 	out := testBuildHolderRequest(ctx, node, id, holder, common.ActionEthereumSafeProposeAccount, testAccountPriceAssetId, extra, price)
-	req, err := node.parseHolderRequest(out)
-	require.NoError(err)
-	require.NoError(node.store.WriteRequestIfNotExist(ctx, req))
-	assignedSigner, assignedObserver, err := node.store.AssignSignerAndObserverToHolder(ctx, req, SafeKeyBackupMaturity, "")
-	require.NoError(err)
-	require.Equal(signer, assignedSigner)
-	require.Equal(observer, assignedObserver)
-	chain := common.SafeCurveChain(req.Curve)
-	legacy, guard, err := ethereum.BuildGnosisSafe(ctx, "", holder, signer, observer, id, testTimelockDuration, chain)
-	require.NoError(err)
-	proposal := &store.SafeProposal{
-		RequestId: id, Chain: chain, Holder: holder, Signer: signer, Observer: observer,
-		Timelock: testTimelockDuration, Path: hex.EncodeToString(ethereumDefaultDerivationPath()),
-		Address: legacy.Address, Extra: legacy.Marshal(), Receivers: []string{testSafeBondReceiverId},
-		Threshold: 1, CreatedAt: req.CreatedAt, UpdatedAt: req.CreatedAt,
-	}
-	transaction := &store.Transaction{
-		TransactionHash: guard.RequestHash, RawTransaction: hex.EncodeToString(guard.Marshal()),
-		Holder: holder, Chain: chain, AssetId: common.SafeChainAssetId(chain),
-		State: common.RequestStateInitial, RequestId: id, CreatedAt: req.CreatedAt, UpdatedAt: req.CreatedAt,
-	}
-	out.TestAttachActionToGroup(node.group)
-	stx := node.buildStorageTransaction(ctx, req, []byte(common.Base91Encode(proposal.Extra)))
-	require.NotNil(stx)
-	response := node.buildObserverResponseWithStorageTraceId(ctx, id, out, req.Action, req.Curve, stx.TraceId)
-	require.NotNil(response)
-	require.NoError(node.store.WriteEthereumSafeProposalWithRequest(ctx, proposal, transaction, []*mtg.Transaction{stx, response}, req))
-
-	// Replaying the original output must return its saved V1 response.
 	testStep(ctx, require, node, out)
 	b := testReadObserverResponse(ctx, require, node, id, common.ActionEthereumSafeProposeAccount)
 	gs, err := ethereum.UnmarshalGnosisSafe(b)
