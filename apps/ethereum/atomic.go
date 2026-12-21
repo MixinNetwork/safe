@@ -125,8 +125,8 @@ func VerifyAtomicApproval(ctx context.Context, holder, observer, requestID, addr
 	return VerifyMessageSignature(holder, guard.Message, signature, true)
 }
 
-// GetOrDeployAtomicSafe verifies initial state only at deployment, since an
-// existing Safe may already have executed transactions.
+// GetOrDeployAtomicSafe deploys the Safe if needed and verifies its full
+// initial setup state, including when code already exists on-chain.
 func GetOrDeployAtomicSafe(ctx context.Context, rpc, key, holder, signer, observer, address string, lock time.Duration, chain byte) error {
 	s, err := LoadAtomicSafe(holder, signer, observer, address, lock, chain)
 	if err != nil {
@@ -148,7 +148,11 @@ func GetOrDeployAtomicSafe(ctx context.Context, rpc, key, holder, signer, observ
 		return err
 	}
 	if len(code) > 0 {
-		return nil
+		height, err := conn.BlockNumber(ctx)
+		if err != nil {
+			return err
+		}
+		return s.verify(ctx, conn, height)
 	}
 	receipt, err := deploySafeProxy(ctx, conn, factory, key, s.chainID, s.buildInitializer())
 	if err != nil {

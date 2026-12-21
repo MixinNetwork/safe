@@ -157,13 +157,14 @@ func TestAtomicSetupRPC(t *testing.T) {
 	guardABI, err := abi.MixinSafeGuardMetaData.GetAbi()
 	require.NoError(t, err)
 	for _, scenario := range []string{
-		"already deployed", "verify at block", "wrong chain", "mined", "reverted", "missing block", "cancelled",
+		"already deployed", "already deployed mismatch", "already deployed nonce", "verify at block", "wrong chain", "mined", "reverted", "missing block", "cancelled",
 		"implementation", "guard", "getOwners", "getThreshold", "nonce",
 		"safeObserver", "safeTimelock", "safeLastTxTime",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
+			alreadyDeployed := scenario == "already deployed" || scenario == "already deployed mismatch" || scenario == "already deployed nonce"
 			var codeChecks, broadcasts, receipts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
@@ -176,9 +177,13 @@ func TestAtomicSetupRPC(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if scenario == "already deployed" && req.Method != "eth_chainId" && req.Method != "eth_getCode" {
-					t.Errorf("unexpected RPC for deployed Safe: %s", req.Method)
-					return
+				if alreadyDeployed {
+					switch req.Method {
+					case "eth_chainId", "eth_getCode", "eth_blockNumber", "eth_getStorageAt", "eth_call":
+					default:
+						t.Errorf("unexpected RPC for deployed Safe: %s", req.Method)
+						return
+					}
 				}
 				var result any
 				switch req.Method {
@@ -187,6 +192,8 @@ func TestAtomicSetupRPC(t *testing.T) {
 					if scenario == "wrong chain" {
 						result = "0x89"
 					}
+				case "eth_blockNumber":
+					result = "0x2a"
 				case "eth_getCode":
 					var addr common.Address
 					err = json.Unmarshal(req.Params[0], &addr)
@@ -198,7 +205,7 @@ func TestAtomicSetupRPC(t *testing.T) {
 					case setup.address:
 						codeChecks.Add(1)
 						result = "0x"
-						if scenario == "already deployed" {
+						if alreadyDeployed {
 							result = "0x01"
 						}
 					case common.HexToAddress(EthereumSafeProxyFactoryAddress):
@@ -256,7 +263,7 @@ func TestAtomicSetupRPC(t *testing.T) {
 						value = common.HexToAddress(EthereumSafeGuardAddress)
 						field = "guard"
 					}
-					if scenario == field {
+					if scenario == field || (scenario == "already deployed mismatch" && field == "guard") {
 						value = common.Address{}
 					}
 					result = common.BytesToHash(value.Bytes()).Hex()
@@ -293,9 +300,9 @@ func TestAtomicSetupRPC(t *testing.T) {
 						}
 					default:
 						n := map[string]int64{"getThreshold": 2, "nonce": 0, "safeTimelock": 24, "safeLastTxTime": 12345}[method.Name]
-						if scenario == method.Name {
+						if scenario == method.Name || (scenario == "already deployed nonce" && method.Name == "nonce") {
 							n = 0
-							if scenario == "nonce" {
+							if method.Name == "nonce" {
 								n = 1
 							}
 						}
@@ -336,6 +343,10 @@ func TestAtomicSetupRPC(t *testing.T) {
 					require.NoError(t, deploy())
 				}
 				require.EqualValues(t, 2, codeChecks.Load())
+				require.Zero(t, broadcasts.Load())
+			case "already deployed mismatch", "already deployed nonce":
+				require.ErrorIs(t, deploy(), ErrAtomicSetupMismatch)
+				require.Zero(t, broadcasts.Load())
 			case "verify at block":
 				require.NoError(t, setup.VerifyAt(t.Context(), server.URL, 42))
 			case "mined":
