@@ -110,6 +110,15 @@ func TestAtomicSetupProposal(t *testing.T) {
 	keys := atomicOwners(t)
 	_, err := BuildAtomicSetup(keys[0], "invalid", keys[2], securityTestRequestID, time.Hour, ChainEthereum)
 	require.Error(t, err)
+	for _, badLock := range []time.Duration{0, -time.Hour, 90 * time.Minute, TimeLockMaximum + time.Hour} {
+		_, err = BuildAtomicSetup(keys[0], keys[1], keys[2], securityTestRequestID, badLock, ChainEthereum)
+		require.Error(t, err)
+	}
+	_, err = BuildAtomicSetup(keys[0], keys[0], keys[2], securityTestRequestID, time.Hour, ChainEthereum)
+	require.Error(t, err)
+	_, err = BuildAtomicSetup(keys[0], keys[1], keys[1], securityTestRequestID, time.Hour, ChainEthereum)
+	require.Error(t, err)
+
 	setup, err := BuildAtomicSetup(keys[0], keys[1], keys[2], securityTestRequestID, time.Hour, ChainEthereum)
 	require.NoError(t, err)
 	other, err := BuildAtomicSetup(keys[0], keys[1], keys[2], "b568a84b-1f67-4e14-b76f-a4b28f3bb271", time.Hour, ChainEthereum)
@@ -120,6 +129,17 @@ func TestAtomicSetupProposal(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, setup.initializer, saved.buildInitializer())
 	require.Equal(t, setup.address, saved.address)
+
+	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], "not-an-address", time.Hour, ChainEthereum)
+	require.Error(t, err)
+	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], EthereumEmptyAddress, time.Hour, ChainEthereum)
+	require.Error(t, err)
+	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], setup.Account().Address, 2*time.Hour, ChainEthereum)
+	require.Error(t, err)
+	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], setup.Account().Address, 0, ChainEthereum)
+	require.Error(t, err)
+	_, err = LoadAtomicSafe(keys[0], keys[0], keys[2], setup.Account().Address, time.Hour, ChainEthereum)
+	require.Error(t, err)
 }
 
 func TestAtomicApprovalFromLegacySDK(t *testing.T) {
