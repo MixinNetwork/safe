@@ -57,14 +57,41 @@ func newAtomicSafe(owners []common.Address, lock time.Duration, chain byte) *Ato
 	}
 }
 
-// LoadAtomicSafe uses the approved Safe address without repeating CREATE2 prediction.
+func validateAtomicSafeConfig(owners []common.Address, lock time.Duration) error {
+	if lock < TimeLockMinimum || lock > TimeLockMaximum || lock%time.Hour != 0 {
+		return fmt.Errorf("time lock out of range %s", lock)
+	}
+	sentinel := common.HexToAddress(safeSentinelOwnerAddress)
+	for _, owner := range owners {
+		if owner.Cmp(sentinel) <= 0 {
+			return fmt.Errorf("reserved safe owner address %s", owner)
+		}
+	}
+	if owners[0] == owners[1] || owners[0] == owners[2] || owners[1] == owners[2] {
+		return fmt.Errorf("duplicate safe owner addresses")
+	}
+	return nil
+}
+
+// LoadAtomicSafe reconstructs and verifies the predicted Safe address.
 func LoadAtomicSafe(holder, signer, observer, address string, lock time.Duration, chain byte) (*AtomicSafe, error) {
+	if !common.IsHexAddress(address) {
+		return nil, fmt.Errorf("invalid safe address %s", address)
+	}
 	owners, err := atomicOwnerAddresses(holder, signer, observer)
 	if err != nil {
 		return nil, err
 	}
+	err = validateAtomicSafeConfig(owners, lock)
+	if err != nil {
+		return nil, err
+	}
 	safe := newAtomicSafe(owners, lock, chain)
-	safe.address = common.HexToAddress(address)
+	predicted := predictSafeAddress(safe.buildInitializer())
+	if common.HexToAddress(address) != predicted {
+		return nil, fmt.Errorf("safe address mismatch: got %s, expected %s", address, predicted)
+	}
+	safe.address = predicted
 	return safe, nil
 }
 
@@ -87,10 +114,9 @@ func BuildAtomicSetup(holder, signer, observer, requestID string, lock time.Dura
 	if err != nil {
 		return nil, err
 	}
-	for _, owner := range owners {
-		if owner.Cmp(common.Address{19: 1}) <= 0 {
-			return nil, fmt.Errorf("reserved safe owner address %s", owner)
-		}
+	err = validateAtomicSafeConfig(owners, lock)
+	if err != nil {
+		return nil, err
 	}
 	holderAddress, signerAddress := owners[0], owners[1]
 	setup := &AtomicSetup{AtomicSafe: newAtomicSafe(owners, lock, chain)}

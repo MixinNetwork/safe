@@ -44,6 +44,7 @@ const (
 	TypeMultiSendTx = 3
 
 	EthereumEmptyAddress                        = "0x0000000000000000000000000000000000000000"
+	safeSentinelOwnerAddress                    = "0x0000000000000000000000000000000000000001"
 	EthereumSafeProxyFactoryAddress             = "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67"
 	EthereumSafeL2Address                       = "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
 	EthereumCompatibilityFallbackHandlerAddress = "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"
