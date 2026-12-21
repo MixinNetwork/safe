@@ -225,15 +225,14 @@ func (node *Node) processRequest(ctx context.Context, req *common.Request) ([]*m
 }
 
 func (node *Node) processEnableEVMAtomic(ctx context.Context, req *common.Request) ([]*mtg.Transaction, string) {
-	if !req.IsEVMAtomicActivation() || req.Id != common.EVMAtomicActivationID(node.conf.AppId) {
+	if !req.IsEVMAtomicActivation() {
 		return node.failRequest(ctx, req, "")
 	}
 
-	err := node.store.FinishRequest(ctx, req)
+	err := node.store.WriteEVMAtomicActivationWithRequest(ctx, req)
 	if err != nil {
 		panic(err)
 	}
-	logger.Printf("EVM atomic deployment activated by %s at sequence %d", req.Id, req.Sequence)
 	return nil, ""
 }
 

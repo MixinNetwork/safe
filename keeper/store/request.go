@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/mtg"
 )
+
+const evmAtomicActivationSequenceKey = "evm-atomic-activation-sequence"
 
 var requestCols = []string{"request_id", "mixin_hash", "mixin_index", "asset_id", "amount", "role", "action", "curve", "holder", "extra", "state", "created_at", "updated_at", "sequence"}
 
@@ -69,15 +72,61 @@ func (s *SQLite3Store) ReadRequest(ctx context.Context, id string) (*common.Requ
 	return s.readRequest(ctx, tx, id)
 }
 
+func (s *SQLite3Store) ReadEVMAtomicActivationSequence(ctx context.Context) (uint64, error) {
+	v, err := s.ReadProperty(ctx, evmAtomicActivationSequenceKey)
+	if err != nil || v == "" {
+		return 0, err
+	}
+	seq, err := strconv.ParseUint(v, 10, 64)
+	if err != nil || seq == 0 {
+		return 0, fmt.Errorf("invalid EVM atomic activation sequence %q: %v", v, err)
+	}
+	return seq, nil
+}
+
+func (s *SQLite3Store) WriteEVMAtomicActivationWithRequest(ctx context.Context, req *common.Request) error {
+	if req.Sequence == 0 {
+		panic(req)
+	}
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer common.Rollback(tx)
+
+	existed, err := s.checkExistence(ctx, tx, "SELECT value FROM properties WHERE key=?", evmAtomicActivationSequenceKey)
+	if err != nil {
+		return err
+	}
+	state := common.RequestStateDone
+	if existed {
+		state = common.RequestStateFailed
+	} else {
+		cols := []string{"key", "value", "created_at"}
+		err = s.execOne(ctx, tx, buildInsertionSQL("properties", cols), evmAtomicActivationSequenceKey, strconv.FormatUint(req.Sequence, 10), time.Now().UTC())
+		if err != nil {
+			return fmt.Errorf("INSERT properties %v", err)
+		}
+	}
+
+	err = s.execOne(ctx, tx, "UPDATE requests SET state=?, updated_at=? WHERE request_id=? AND state=?",
+		state, time.Now().UTC(), req.Id, common.RequestStateInitial)
+	if err != nil {
+		return fmt.Errorf("UPDATE requests %v", err)
+	}
+
+	err = s.writeActionResult(ctx, tx, req.Output.OutputId, "", nil, req.Id)
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
 func (s *SQLite3Store) FailRequest(ctx context.Context, req *common.Request, compaction string, txs []*mtg.Transaction) error {
-	return s.finishRequest(ctx, req, common.RequestStateFailed, compaction, txs)
-}
-
-func (s *SQLite3Store) FinishRequest(ctx context.Context, req *common.Request) error {
-	return s.finishRequest(ctx, req, common.RequestStateDone, "", nil)
-}
-
-func (s *SQLite3Store) finishRequest(ctx context.Context, req *common.Request, state int, compaction string, txs []*mtg.Transaction) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
@@ -88,7 +137,7 @@ func (s *SQLite3Store) finishRequest(ctx context.Context, req *common.Request, s
 	defer common.Rollback(tx)
 
 	err = s.execOne(ctx, tx, "UPDATE requests SET state=?, updated_at=? WHERE request_id=? AND state=?",
-		state, time.Now().UTC(), req.Id, common.RequestStateInitial)
+		common.RequestStateFailed, time.Now().UTC(), req.Id, common.RequestStateInitial)
 	if err != nil {
 		return fmt.Errorf("UPDATE requests %v", err)
 	}

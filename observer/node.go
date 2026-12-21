@@ -107,18 +107,15 @@ func (node *Node) Boot(ctx context.Context) {
 }
 
 func (node *Node) enableEVMAtomic(ctx context.Context) error {
-	id := common.EVMAtomicActivationID(node.conf.KeeperAppId)
-	req, err := node.keeperStore.ReadRequest(ctx, id)
+	seq, err := node.keeperStore.ReadEVMAtomicActivationSequence(ctx)
 	if err != nil {
 		return err
 	}
-	if req != nil {
-		if !req.IsEVMAtomicActivation() || req.State == common.RequestStateFailed {
-			return fmt.Errorf("invalid EVM atomic activation request %s", id)
-		}
-		logger.Printf("EVM atomic activation %s at sequence %d: %s", id, req.Sequence, common.StateName(int(req.State)))
+	if seq > 0 {
+		logger.Printf("EVM atomic activation enabled at sequence %d", seq)
 		return nil
 	}
+	id := uuid.Must(uuid.NewV4()).String()
 	return node.sendKeeperResponse(ctx, node.bitcoinDummyHolder(), common.ActionObserverEnableEVMAtomic, common.SafeChainEthereum, id, nil)
 }
 

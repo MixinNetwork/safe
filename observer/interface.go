@@ -18,6 +18,7 @@ type Configuration struct {
 	AssetId                     string      `toml:"asset-id"`
 	CustomKeyPriceAssetId       string      `toml:"custom-key-price-asset-id"`
 	CustomKeyPriceAmount        string      `toml:"custom-key-price-amount"`
+	// Deprecated: Asset lookups now use the Mixin Bot SDK default API host.
 	MixinMessengerAPI           string      `toml:"mixin-messenger-api"`
 	MixinRPC                    string      `toml:"mixin-rpc"`
 	BitcoinRPC                  string      `toml:"bitcoin-rpc"`

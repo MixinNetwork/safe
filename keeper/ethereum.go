@@ -445,9 +445,9 @@ func (node *Node) closeEthereumAccountWithHolder(ctx context.Context, req *commo
 
 // The activation and the proposal are ordered by the same MTG. Approvals always
 // use the version saved in the proposal, even when they arrive after activation.
-func buildEthereumAccountProposal(ctx context.Context, req, activation *common.Request, signer, observer string, timelock time.Duration) (*ethereum.GnosisSafe, *store.Transaction, error) {
+func buildEthereumAccountProposal(ctx context.Context, req *common.Request, activationSequence uint64, signer, observer string, timelock time.Duration) (*ethereum.GnosisSafe, *store.Transaction, error) {
 	chain := common.SafeCurveChain(req.Curve)
-	if activation != nil && activation.IsEVMAtomicActivation() && activation.State == common.RequestStateDone && req.Sequence > activation.Sequence {
+	if activationSequence > 0 && req.Sequence > activationSequence {
 		setup, err := ethereum.BuildAtomicSetup(req.Holder, signer, observer, req.Id, timelock, chain)
 		if err != nil {
 			return nil, nil, err
@@ -550,11 +550,11 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		return node.refundAndFailRequest(ctx, req, arp.Receivers, int(arp.Threshold))
 	}
 
-	activation, err := node.store.ReadRequest(ctx, common.EVMAtomicActivationID(node.conf.AppId))
+	activationSequence, err := node.store.ReadEVMAtomicActivationSequence(ctx)
 	if err != nil {
 		panic(err)
 	}
-	gs, guardTx, err := buildEthereumAccountProposal(ctx, req, activation, signer, observer, arp.Timelock)
+	gs, guardTx, err := buildEthereumAccountProposal(ctx, req, activationSequence, signer, observer, arp.Timelock)
 	if err != nil {
 		return node.refundAndFailRequest(ctx, req, arp.Receivers, int(arp.Threshold))
 	}

@@ -540,3 +540,57 @@ func mustNetworkInfo(t *testing.T, s *SQLite3Store, ctx context.Context, id stri
 	require.NoError(t, err)
 	return info
 }
+
+func TestEVMAtomicActivationSequenceStore(t *testing.T) {
+	ctx := t.Context()
+	s, path := coverageStore(t)
+
+	seq, err := s.ReadEVMAtomicActivationSequence(ctx)
+	require.NoError(t, err)
+	require.Zero(t, seq)
+
+	first := coverageRequest(common.ActionObserverEnableEVMAtomic)
+	first.Role = common.RequestRoleObserver
+	first.Curve = common.CurveSecp256k1ECDSAEthereum
+	first.Sequence = 42
+	require.NoError(t, s.WriteRequestIfNotExist(ctx, first))
+
+	require.NoError(t, s.WriteEVMAtomicActivationWithRequest(ctx, first))
+
+	seq, err = s.ReadEVMAtomicActivationSequence(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(42), seq)
+
+	ro, err := OpenSQLite3ReadOnlyStore(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, ro.Close()) })
+	seq, err = ro.ReadEVMAtomicActivationSequence(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(42), seq)
+
+	storedFirst, err := s.ReadRequest(ctx, first.Id)
+	require.NoError(t, err)
+	require.EqualValues(t, common.RequestStateDone, storedFirst.State)
+
+	// A second activation request fails and preserves the first effective sequence.
+	second := coverageRequest(common.ActionObserverEnableEVMAtomic)
+	second.Role = common.RequestRoleObserver
+	second.Curve = common.CurveSecp256k1ECDSAEthereum
+	second.Sequence = 99
+	require.NoError(t, s.WriteRequestIfNotExist(ctx, second))
+
+	require.NoError(t, s.WriteEVMAtomicActivationWithRequest(ctx, second))
+
+	seq, err = s.ReadEVMAtomicActivationSequence(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(42), seq)
+
+	storedSecond, err := s.ReadRequest(ctx, second.Id)
+	require.NoError(t, err)
+	require.EqualValues(t, common.RequestStateFailed, storedSecond.State)
+
+	corrupted, _ := coverageStore(t)
+	require.NoError(t, corrupted.WriteProperty(ctx, evmAtomicActivationSequenceKey, "0"))
+	_, err = corrupted.ReadEVMAtomicActivationSequence(ctx)
+	require.Error(t, err)
+}

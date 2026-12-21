@@ -101,11 +101,7 @@ type AccountProposal struct {
 	Observer  string
 }
 
-// One ordered Observer request activates atomic deployment for both EVM chains.
-func EVMAtomicActivationID(keeperAppID string) string {
-	return UniqueId("ActionObserverEnableEVMAtomic", keeperAppID)
-}
-
+// An ordered Observer request activates atomic deployment for both EVM chains.
 func (r *Request) IsEVMAtomicActivation() bool {
 	return r.Role == RequestRoleObserver && r.Action == ActionObserverEnableEVMAtomic &&
 		r.Curve == CurveSecp256k1ECDSAEthereum && r.ExtraHEX == "" && r.Sequence > 0

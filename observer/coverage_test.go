@@ -701,6 +701,13 @@ func TestCoverageObserverHTTPAndEarlyNodeBranches(t *testing.T) {
 
 	signers := (&Transaction{State: common.RequestStateFailed}).Signers(ctx, node, &keeperstore.Safe{})
 	require.Empty(t, signers)
+
+	ks, err := keeperstore.OpenSQLite3Store(t.TempDir() + "/keeper.sqlite3")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, ks.Close()) })
+	node.keeperStore = ks
+	require.NoError(t, ks.WriteProperty(ctx, "evm-atomic-activation-sequence", "123"))
+	require.NoError(t, node.enableEVMAtomic(ctx))
 }
 
 func coverageObserverStore(t *testing.T) *SQLite3Store {

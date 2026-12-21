@@ -32,10 +32,14 @@ const (
 )
 
 func testEnableEVMAtomic(ctx context.Context, require *require.Assertions, node *Node) {
-	id := common.EVMAtomicActivationID(node.conf.AppId)
+	id := uuid.Must(uuid.NewV4()).String()
 	holder := testEthereumPublicKey(testEthereumKeyDummyHolder)
 	out := testBuildObserverRequest(ctx, node, id, holder, common.ActionObserverEnableEVMAtomic, nil, common.CurveSecp256k1ECDSAEthereum)
 	testStep(ctx, require, node, out)
+
+	seq, err := node.store.ReadEVMAtomicActivationSequence(ctx)
+	require.NoError(err)
+	require.Equal(out.Sequence, seq)
 
 	// A second output for the same activation must leave the original boundary intact.
 	retry := testBuildObserverRequest(ctx, node, id, holder, common.ActionObserverEnableEVMAtomic, nil, common.CurveSecp256k1ECDSAEthereum)
@@ -49,6 +53,20 @@ func testEnableEVMAtomic(ctx context.Context, require *require.Assertions, node 
 	require.True(handled)
 	require.NotNil(result)
 	require.Empty(result.Transactions)
+
+	// A second activation with a new random ID must fail and keep the first effective sequence.
+	secondID := uuid.Must(uuid.NewV4()).String()
+	second := testBuildObserverRequest(ctx, node, secondID, holder, common.ActionObserverEnableEVMAtomic, nil, common.CurveSecp256k1ECDSAEthereum)
+	testStep(ctx, require, node, second)
+	secondReq, err := node.store.ReadRequest(ctx, secondID)
+	require.NoError(err)
+	require.NotNil(secondReq)
+	require.EqualValues(common.RequestStateFailed, secondReq.State)
+
+	seq, err = node.store.ReadEVMAtomicActivationSequence(ctx)
+	require.NoError(err)
+	require.Equal(out.Sequence, seq)
+
 	activation, err := node.store.ReadRequest(ctx, id)
 	require.NoError(err)
 	require.NotNil(activation)
@@ -363,10 +381,7 @@ func TestEthereumProposalKeepsStoredVersion(t *testing.T) {
 	ctx := common.EnableTestEnvironment(t.Context())
 	signer := testEthereumPublicKey(testEthereumKeyDummyHolder)
 	observer := testEthereumPublicKey(testEthereumKeyObserver)
-	activation := &common.Request{
-		Role: common.RequestRoleObserver, Action: common.ActionObserverEnableEVMAtomic,
-		Curve: common.CurveSecp256k1ECDSAEthereum, Sequence: 100, State: common.RequestStateDone,
-	}
+	const activationSequence uint64 = 100
 	for _, chain := range []byte{common.SafeChainEthereum, common.SafeChainPolygon} {
 		req := &common.Request{
 			Id: "0ca34767-3a70-4a28-afd9-51c9bce4ecf5", Holder: testEthereumPublicKey(testEthereumAtomicKeyHolder),
@@ -378,23 +393,20 @@ func TestEthereumProposalKeepsStoredVersion(t *testing.T) {
 		legacy, guard, err := ethereum.BuildGnosisSafe(ctx, "", req.Holder, signer, observer, req.Id, cfg.Timelock, chain)
 		require.NoError(t, err)
 		stored := legacy.Marshal()
-		unconfirmed, failed := *activation, *activation
-		unconfirmed.State = common.RequestStateInitial
-		failed.State = common.RequestStateFailed
 		for _, tc := range []struct {
-			activation *common.Request
-			sequence   uint64
-		}{{nil, 101}, {&unconfirmed, 101}, {&failed, 101}, {activation, 99}, {activation, 100}} {
+			activationSequence uint64
+			sequence           uint64
+		}{{0, 101}, {activationSequence, 99}, {activationSequence, 100}} {
 			req.Sequence = tc.sequence
-			proposal, tx, err := buildEthereumAccountProposal(ctx, req, tc.activation, signer, observer, cfg.Timelock)
+			proposal, tx, err := buildEthereumAccountProposal(ctx, req, tc.activationSequence, signer, observer, cfg.Timelock)
 			require.NoError(t, err)
 			require.NotNil(t, tx)
 			require.Equal(t, guard.RequestHash, tx.TransactionHash)
 			require.Equal(t, hex.EncodeToString(guard.Marshal()), tx.RawTransaction)
 			require.Equal(t, stored, proposal.Marshal())
 		}
-		req.Sequence = activation.Sequence + 1
-		proposal, tx, err := buildEthereumAccountProposal(ctx, req, activation, signer, observer, cfg.Timelock)
+		req.Sequence = activationSequence + 1
+		proposal, tx, err := buildEthereumAccountProposal(ctx, req, activationSequence, signer, observer, cfg.Timelock)
 		require.NoError(t, err)
 		require.Nil(t, tx)
 		account, err := ethereum.UnmarshalGnosisSafe(proposal.Marshal())
@@ -408,4 +420,43 @@ func TestEthereumProposalKeepsStoredVersion(t *testing.T) {
 		require.Equal(t, guard.RequestHash, saved.RequestHash)
 		require.Empty(t, saved.SetupHash)
 	}
+}
+
+func TestProcessEnableEVMAtomic(t *testing.T) {
+	require := require.New(t)
+	ctx := common.EnableTestEnvironment(t.Context())
+	node, db := testBuildNode(ctx, require, t.TempDir())
+	t.Cleanup(func() { require.NoError(node.store.Close()) })
+	t.Cleanup(func() { require.NoError(db.Close()) })
+
+	holder := testEthereumPublicKey(testEthereumKeyDummyHolder)
+
+	// Invalid activation requests (wrong curve or non-empty extra) must fail without activating.
+	for _, tc := range []struct {
+		name  string
+		curve byte
+		extra []byte
+	}{
+		{"wrong curve", common.CurveSecp256k1ECDSAPolygon, nil},
+		{"non-empty extra", common.CurveSecp256k1ECDSAEthereum, []byte{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badID := uuid.Must(uuid.NewV4()).String()
+			out := testBuildObserverRequest(ctx, node, badID, holder, common.ActionObserverEnableEVMAtomic, tc.extra, tc.curve)
+			testStep(ctx, require, node, out)
+
+			req, err := node.store.ReadRequest(ctx, badID)
+			require.NoError(err)
+			require.NotNil(req)
+			require.EqualValues(common.RequestStateFailed, req.State)
+
+			seq, err := node.store.ReadEVMAtomicActivationSequence(ctx)
+			require.NoError(err)
+			require.Zero(seq)
+		})
+	}
+
+	// First valid activation with a random request ID establishes the boundary;
+	// subsequent retries or activations with new random IDs preserve it.
+	testEnableEVMAtomic(ctx, require, node)
 }
