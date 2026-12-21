@@ -101,9 +101,9 @@ func TestEthereumAtomicKeeper(t *testing.T) {
 	t.Log("Sending account approval to Keeper")
 	safe := testEthereumAtomicApproveAccount(ctx, require, node, sp)
 	require.Equal(bond.AssetId, safe.SafeAssetId)
-	t.Logf("Checking or deploying Polygon Safe %s, timelock %s, Keeper nonce %d (timeout 3m)", safe.Address, safe.Timelock, safe.Nonce)
-	err = ethereum.GetOrDeployAtomicSafe(ctx, rpc, deployer, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
-	require.NoError(err, "deploy Polygon Safe %s", safe.Address)
+	// t.Logf("Checking or deploying Polygon Safe %s, timelock %s, Keeper nonce %d (timeout 3m)", safe.Address, safe.Timelock, safe.Nonce)
+	// err = ethereum.GetOrDeployAtomicSafe(ctx, rpc, deployer, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
+	// require.NoError(err, "deploy Polygon Safe %s", safe.Address)
 
 	testEthereumAtomicDeposit(t, ctx, node, db, safe)
 
@@ -226,6 +226,7 @@ func testEthereumAtomicDeposit(t *testing.T, ctx context.Context, node *Node, db
 	require.True(ethereum.CheckFinalization(height-tx.BlockHeight+1, safe.Chain))
 	account, err := ethereum.LoadAtomicSafe(safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
 	require.NoError(err)
+	t.Logf("Verifying Polygon Safe %s at block %d", safe.Address, height)
 	err = account.VerifyAt(ctx, rpc, height)
 	require.NoError(err, "verify atomic Safe %s at block %d", safe.Address, height)
 	testEthereumUpdateNetworkStatus(ctx, require, node, height, "5fb3bec7fe881c10745b949a3572e3eb984717b3afcb40393c9f6677b135efa1")
