@@ -182,14 +182,11 @@ func (node *Node) sendAccountApprovals(ctx context.Context) {
 				action = common.ActionBitcoinSafeApproveAccount
 				extra = append(rid.Bytes(), sig...)
 			case common.SafeChainPolygon, common.SafeChainEthereum:
-				if !sp.IsValidEthereumProposal() {
+				sig, err := verifyEthereumAccountApproval(sp, account.Signature.String)
+				if err != nil {
 					continue
 				}
 				_, assetId, _ = node.ethereumParams(sp.Chain)
-				sig, err := hex.DecodeString(account.Signature.String)
-				if err != nil {
-					panic(err)
-				}
 				action = common.ActionEthereumSafeApproveAccount
 				extra = append(rid.Bytes(), sig...)
 			default:

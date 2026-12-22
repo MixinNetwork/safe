@@ -120,6 +120,21 @@ func (node *Node) keeperSaveTransactionProposal(ctx context.Context, chain byte,
 	return node.store.WriteTransactionApprovalIfNotExists(ctx, approval)
 }
 
+func verifyEthereumAccountApproval(sp *store.SafeProposal, signature string) ([]byte, error) {
+	if !sp.IsValidEthereumProposal() {
+		return nil, fmt.Errorf("invalid EVM account proposal")
+	}
+	sig, err := hex.DecodeString(signature)
+	if err != nil {
+		return nil, err
+	}
+	err = ethereum.VerifyAtomicApproval(sp.Holder, sp.RequestId, sp.Address, sig)
+	if err != nil {
+		return nil, err
+	}
+	return sig, nil
+}
+
 func (node *Node) httpApproveSafeAccount(ctx context.Context, addr, signature string) error {
 	logger.Printf("node.httpApproveSafeAccount(%s, %s)", addr, signature)
 	proposed, err := node.store.CheckAccountProposed(ctx, addr)
@@ -130,11 +145,13 @@ func (node *Node) httpApproveSafeAccount(ctx context.Context, addr, signature st
 	if err != nil {
 		return err
 	}
+	if sp == nil {
+		return fmt.Errorf("missing proposal for %s", addr)
+	}
 
-	var sig []byte
 	switch sp.Chain {
 	case common.SafeChainBitcoin, common.SafeChainLitecoin:
-		sig, err = base64.RawURLEncoding.DecodeString(signature)
+		sig, err := base64.RawURLEncoding.DecodeString(signature)
 		if err != nil {
 			return err
 		}
@@ -146,14 +163,7 @@ func (node *Node) httpApproveSafeAccount(ctx context.Context, addr, signature st
 			return err
 		}
 	case common.SafeChainPolygon, common.SafeChainEthereum:
-		sig, err = hex.DecodeString(signature)
-		if err != nil {
-			return err
-		}
-		if !sp.IsValidEthereumProposal() {
-			return fmt.Errorf("invalid EVM account proposal")
-		}
-		err = ethereum.VerifyAtomicApproval(ctx, sp.Holder, sp.Observer, sp.RequestId, sp.Address, sp.Timelock, sp.Chain, sig)
+		_, err = verifyEthereumAccountApproval(sp, signature)
 		if err != nil {
 			return err
 		}
