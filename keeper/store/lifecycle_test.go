@@ -7,58 +7,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestEthereumSafeProposalIsAtomic(t *testing.T) {
-	for _, duplicate := range []bool{false, true} {
-		name := "success"
-		if duplicate {
-			name = "transaction conflict rolls back proposal"
-		}
-		t.Run(name, func(t *testing.T) {
-			s, _ := coverageStore(t)
-			ctx := t.Context()
-			req := coverageRequest(common.ActionEthereumSafeProposeAccount)
-			require.NoError(t, s.WriteRequestIfNotExist(ctx, req))
-			transaction := coverageTransaction(req, req.Holder, common.SafeChainEthereum)
-			if duplicate {
-				previous := coverageRequest(common.ActionEthereumSafeProposeTransaction)
-				require.NoError(t, s.WriteRequestIfNotExist(ctx, previous))
-				existing := *transaction
-				existing.RequestId = previous.Id
-				require.NoError(t, s.WriteTransactionWithRequest(ctx, &existing, nil, nil, nil, previous))
-			}
-			proposal := &SafeProposal{
-				RequestId: req.Id, Holder: req.Holder, Chain: common.SafeChainEthereum,
-				Address: "safe-address", Signer: "signer", Observer: "observer", Extra: []byte("deployment"),
-				Receivers: []string{"receiver"}, Threshold: 1, CreatedAt: req.CreatedAt, UpdatedAt: req.CreatedAt,
-			}
-			err := s.WriteEthereumSafeProposalWithRequest(ctx, proposal, transaction, nil, req)
-			if duplicate {
-				require.ErrorContains(t, err, "INSERT transactions")
-			} else {
-				require.NoError(t, err)
-			}
-			storedProposal, err := s.ReadSafeProposal(ctx, req.Id)
-			require.NoError(t, err)
-			storedRequest, err := s.ReadRequest(ctx, req.Id)
-			require.NoError(t, err)
-			result, handled, err := s.ReadActionResult(ctx, req.Output.OutputId, req.Id)
-			require.NoError(t, err)
-			if duplicate {
-				require.Nil(t, storedProposal)
-				require.Equal(t, uint8(common.RequestStateInitial), storedRequest.State)
-				require.False(t, handled)
-				require.Nil(t, result)
-				return
-			}
-			require.Equal(t, proposal, storedProposal)
-			storedTransaction, err := s.ReadTransaction(ctx, transaction.TransactionHash)
-			require.NoError(t, err)
-			require.Equal(t, transaction, storedTransaction)
-			require.Equal(t, uint8(common.RequestStateDone), storedRequest.State)
-			require.True(t, handled)
-			require.Equal(t, req.Id, result.RequestId)
-		})
+func TestEthereumSafeProposalWithoutGuardTransaction(t *testing.T) {
+	s, _ := coverageStore(t)
+	ctx := t.Context()
+	req := coverageRequest(common.ActionEthereumSafeProposeAccount)
+	require.NoError(t, s.WriteRequestIfNotExist(ctx, req))
+	proposal := &SafeProposal{
+		RequestId: req.Id, Holder: req.Holder, Chain: common.SafeChainEthereum,
+		Address: "safe-address", Signer: "signer", Observer: "observer", Extra: []byte("deployment"),
+		Receivers: []string{"receiver"}, Threshold: 1, CreatedAt: req.CreatedAt, UpdatedAt: req.CreatedAt,
 	}
+	require.NoError(t, s.WriteSafeProposalWithRequest(ctx, proposal, nil, req))
+	storedProposal, err := s.ReadSafeProposal(ctx, req.Id)
+	require.NoError(t, err)
+	require.Equal(t, proposal, storedProposal)
+	storedTransaction, err := s.ReadTransactionByRequestId(ctx, req.Id)
+	require.NoError(t, err)
+	require.Nil(t, storedTransaction)
+	storedRequest, err := s.ReadRequest(ctx, req.Id)
+	require.NoError(t, err)
+	require.Equal(t, uint8(common.RequestStateDone), storedRequest.State)
+	result, handled, err := s.ReadActionResult(ctx, req.Output.OutputId, req.Id)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Equal(t, req.Id, result.RequestId)
 }
 
 func TestCloseAccountByTransactionIsAtomicAndReplayable(t *testing.T) {

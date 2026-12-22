@@ -71,55 +71,21 @@ func (node *Node) deployEthereumGnosisSafeAccount(ctx context.Context, data []by
 	if err != nil {
 		return err
 	}
-	if gs.Version == ethereum.SafeVersionAtomic {
-		account, err := node.store.ReadAccount(ctx, safe.Address)
-		if err != nil {
-			return err
-		}
-		if account == nil {
-			return fmt.Errorf("missing atomic account %s", safe.Address)
-		}
-		if account.DeployedAt.Valid {
-			return nil
-		}
-		err = ethereum.GetOrDeployAtomicSafe(ctx, rpc, node.conf.EVMKey, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
-		if err != nil {
-			return err
-		}
-		return node.store.MarkAccountDeployed(ctx, safe.Address)
-	}
-
-	tx, err := node.keeperStore.ReadTransaction(ctx, gs.RequestHash)
-	if err != nil || tx == nil {
-		return fmt.Errorf("keeperStore.ReadTransaction(%s) => %v %v", gs.RequestHash, tx, err)
-	}
-	raw, err := hex.DecodeString(tx.RawTransaction)
+	account, err := node.store.ReadAccount(ctx, safe.Address)
 	if err != nil {
 		return err
 	}
-	t, err := ethereum.UnmarshalSafeTransaction(raw)
-	logger.Printf("ethereum.UnmarshalSafeTransaction(%s) => %v %v", tx.RawTransaction, t, err)
+	if account == nil {
+		return fmt.Errorf("missing atomic account %s", safe.Address)
+	}
+	if account.DeployedAt.Valid {
+		return nil
+	}
+	err = ethereum.GetOrDeployAtomicSafe(ctx, rpc, node.conf.EVMKey, safe.Holder, safe.Signer, safe.Observer, safe.Address, safe.Timelock, safe.Chain)
 	if err != nil {
 		return err
 	}
-	owners, pubs := ethereum.GetSortedSafeOwners(safe.Holder, safe.Signer, safe.Observer)
-	logger.Printf("ethereum.GetSortedSafeOwners(%s, %s, %s) => %v %v", safe.Holder, safe.Signer, safe.Observer, owners, pubs)
-	var index int64
-	for i, pub := range pubs {
-		if pub == safe.Observer {
-			index = int64(i)
-		}
-	}
-	timelock := int64(safe.Timelock / time.Hour)
-	chainId := ethereum.GetEvmChainID(int64(safe.Chain))
-	sa, err := ethereum.GetOrDeploySafeAccount(ctx, rpc, node.conf.EVMKey, chainId, owners, 2, timelock, index, t)
-	logger.Printf("ethereum.GetOrDeploySafeAccount(%s, %d, %v, %d, %d, %v) => %s %v", rpc, chainId, owners, 2, timelock, t, sa, err)
-	if err != nil {
-		return err
-	}
-	err = node.store.MarkAccountDeployed(ctx, safe.Address)
-	logger.Printf("store.MarkAccountDeployed(%s) => %v", safe.Address, err)
-	return err
+	return node.store.MarkAccountDeployed(ctx, safe.Address)
 }
 
 func (node *Node) ethereumParams(chain byte) (string, string, ChainParams) {

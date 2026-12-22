@@ -31,56 +31,15 @@ const (
 	testEthereumAtomicDepositHash    = "0xc517a628a6e1adbd92b248224cfae8ce17eba1a496fe0398019d358f3acdae6b"
 )
 
-func testEnableEVMAtomic(ctx context.Context, require *require.Assertions, node *Node) {
-	id := uuid.Must(uuid.NewV4()).String()
-	holder := testEthereumPublicKey(testEthereumKeyDummyHolder)
-	out := testBuildObserverRequest(ctx, node, id, holder, common.ActionObserverEnableEVMAtomic, nil, common.CurveSecp256k1ECDSAEthereum)
-	testStep(ctx, require, node, out)
-
-	seq, err := node.store.ReadEVMAtomicActivationSequence(ctx)
-	require.NoError(err)
-	require.Equal(out.Sequence, seq)
-
-	// A second output for the same activation must leave the original boundary intact.
-	retry := testBuildObserverRequest(ctx, node, id, holder, common.ActionObserverEnableEVMAtomic, nil, common.CurveSecp256k1ECDSAEthereum)
-	retry.OutputId = common.UniqueId(id, "retry")
-	retry.TransactionHash = crypto.Sha256Hash([]byte(retry.OutputId)).String()
-	txs, asset := node.ProcessOutput(ctx, retry)
-	require.Empty(txs)
-	require.Empty(asset)
-	result, handled, err := node.store.ReadActionResult(ctx, retry.OutputId, id)
-	require.NoError(err)
-	require.True(handled)
-	require.NotNil(result)
-	require.Empty(result.Transactions)
-
-	// A second activation with a new random ID must fail and keep the first effective sequence.
-	secondID := uuid.Must(uuid.NewV4()).String()
-	second := testBuildObserverRequest(ctx, node, secondID, holder, common.ActionObserverEnableEVMAtomic, nil, common.CurveSecp256k1ECDSAEthereum)
-	testStep(ctx, require, node, second)
-	secondReq, err := node.store.ReadRequest(ctx, secondID)
-	require.NoError(err)
-	require.NotNil(secondReq)
-	require.EqualValues(common.RequestStateFailed, secondReq.State)
-
-	seq, err = node.store.ReadEVMAtomicActivationSequence(ctx)
-	require.NoError(err)
-	require.Equal(out.Sequence, seq)
-
-	activation, err := node.store.ReadRequest(ctx, id)
-	require.NoError(err)
-	require.NotNil(activation)
-	require.True(activation.IsEVMAtomicActivation())
-	require.EqualValues(common.RequestStateDone, activation.State)
-	require.Equal(out.Sequence, activation.Sequence)
-	sequence++
+func testEthereumRecipient() []byte {
+	return append([]byte(ethereum.SafeAccountPrefix), testRecipient()...)
 }
 
 func TestEthereumAtomicKeeper(t *testing.T) {
 	require := require.New(t)
 	t.Log("Preparing Keeper keys and Polygon account proposal")
 	ctx, node, db, mpc, signers := testEthereumPrepareKeys(t)
-	testEnableEVMAtomic(ctx, require, node)
+	sequence++
 	observer := testEthereumPublicKey(testEthereumKeyObserver)
 	sp := testEthereumAtomicProposeAccount(ctx, require, node, mpc, observer)
 
@@ -135,7 +94,7 @@ func testEthereumAtomicProposeAccount(ctx context.Context, require *require.Asse
 	id := uuid.Must(uuid.NewV4()).String()
 	holder := testEthereumPublicKey(testEthereumAtomicKeyHolder)
 	price := decimal.NewFromFloat(testAccountPriceAmount)
-	out := testBuildHolderRequest(ctx, node, id, holder, common.ActionEthereumSafeProposeAccount, testAccountPriceAssetId, testRecipient(), price)
+	out := testBuildHolderRequest(ctx, node, id, holder, common.ActionEthereumSafeProposeAccount, testAccountPriceAssetId, testEthereumRecipient(), price)
 	testStep(ctx, require, node, out)
 	testSpareKeys(ctx, require, node, 0, 0, 0, common.CurveSecp256k1ECDSAEthereum)
 
@@ -154,11 +113,9 @@ func testEthereumAtomicProposeAccount(ctx context.Context, require *require.Asse
 	require.Equal(sp.Extra, b)
 	gs, err := ethereum.UnmarshalGnosisSafe(b)
 	require.NoError(err)
-	require.EqualValues(ethereum.SafeVersionAtomic, gs.Version)
+	require.True(sp.IsValidEthereumProposal())
 	require.Equal(testEthereumAtomicSafeAddress, gs.Address)
 	require.Equal(sp.Address, gs.Address)
-	require.Empty(gs.RequestHash)
-	require.NotEmpty(gs.SetupHash)
 	tx, err := node.store.ReadTransactionByRequestId(ctx, id)
 	require.NoError(err)
 	require.Nil(tx)
@@ -308,7 +265,7 @@ func TestAtomicSafeProposal(t *testing.T) {
 	req := &common.Request{
 		Id: "0ca34767-3a70-4a28-afd9-51c9bce4ecf5", Holder: testEthereumPublicKey(testEthereumAtomicKeyHolder),
 		Action: common.ActionEthereumSafeProposeAccount, Curve: common.CurveSecp256k1ECDSAPolygon,
-		ExtraHEX: "00180101e459de8b4edd44ffa119b1d707f8521a" + observer,
+		ExtraHEX: "4d534100180101e459de8b4edd44ffa119b1d707f8521a" + observer,
 	}
 	ctx := common.EnableTestEnvironment(t.Context())
 	cfg, err := req.ParseMixinRecipient(ctx, nil, req.ExtraBytes())
@@ -316,18 +273,16 @@ func TestAtomicSafeProposal(t *testing.T) {
 	require.Equal(t, observer, cfg.Observer)
 	require.Equal(t, 24*time.Hour, cfg.Timelock)
 	chain := common.SafeCurveChain(req.Curve)
-	setup, err := ethereum.BuildAtomicSetup(req.Holder, signer, observer, req.Id, cfg.Timelock, chain)
+	gs, err := ethereum.BuildGnosisSafe(req.Holder, signer, observer, cfg.Timelock, chain)
 	require.NoError(t, err)
-	gs := setup.Account()
 	sp := &store.SafeProposal{
 		RequestId: req.Id, Chain: chain, Holder: req.Holder, Signer: signer, Observer: observer,
 		Timelock: cfg.Timelock, Address: gs.Address, Extra: gs.Marshal(),
 	}
 	account, err := ethereum.UnmarshalGnosisSafe(sp.Extra)
 	require.NoError(t, err)
-	require.EqualValues(t, ethereum.SafeVersionAtomic, account.Version)
-	require.Empty(t, account.RequestHash)
-	require.NotEmpty(t, account.SetupHash)
+	require.True(t, sp.IsValidEthereumProposal())
+	require.EqualValues(t, 24, account.Sequence)
 	require.Equal(t, sp.Address, account.Address)
 	guard, extra := testEthereumAtomicApprovalExtra(ctx, require.New(t), sp)
 	require.Len(t, extra, 16+65)
@@ -340,13 +295,6 @@ func TestAtomicSafeProposal(t *testing.T) {
 	wrongSig := testEthereumSignMessage(require.New(t), testEthereumKeyDummyHolder, guard.Message)
 	require.Error(t, verify(sp, wrongSig))
 	require.Error(t, verify(sp, sig[:64]))
-	setupSig := testEthereumSignMessage(require.New(t), testEthereumAtomicKeyHolder, common.DecodeHexOrPanic(account.SetupHash))
-	require.Error(t, verify(sp, setupSig))
-	_, legacyGuard, err := ethereum.BuildGnosisSafe(ctx, "", sp.Holder, sp.Signer, sp.Observer, sp.RequestId, sp.Timelock, sp.Chain)
-	require.NoError(t, err)
-	legacySig := testEthereumSignMessage(require.New(t), testEthereumAtomicKeyHolder, legacyGuard.Message)
-	require.Error(t, verify(sp, legacySig))
-
 	// The SDK signs the Guard message. Only its inputs are needed from the proposal.
 	approval := &store.SafeProposal{
 		Holder: sp.Holder, Observer: sp.Observer, Chain: sp.Chain, Address: sp.Address,
@@ -366,100 +314,29 @@ func TestAtomicSafeProposal(t *testing.T) {
 	}
 }
 
+func TestEthereumProposalEncoding(t *testing.T) {
+	gs := &ethereum.GnosisSafe{Sequence: 24, Address: testEthereumAtomicSafeAddress}
+	sp := &store.SafeProposal{Address: gs.Address, Timelock: 24 * time.Hour, Extra: gs.Marshal()}
+	require.True(t, sp.IsValidEthereumProposal())
+	sp.Timelock += time.Hour
+	require.False(t, sp.IsValidEthereumProposal())
+	sp.Timelock = 24 * time.Hour
+	sp.Address = testEthereumSafeAddress
+	require.False(t, sp.IsValidEthereumProposal())
+	sp.Address = gs.Address
+	sp.Extra = sp.Extra[len(ethereum.SafeAccountPrefix):]
+	require.False(t, sp.IsValidEthereumProposal())
+}
+
 func TestAtomicProposalTimelock(t *testing.T) {
 	ctx := common.EnableTestEnvironment(t.Context())
 	req := &common.Request{Action: common.ActionEthereumSafeProposeAccount}
 	for _, hours := range []uint16{0, 8761} {
-		extra := testRecipient()
-		binary.BigEndian.PutUint16(extra, hours)
+		extra := testEthereumRecipient()
+		binary.BigEndian.PutUint16(extra[len(ethereum.SafeAccountPrefix):], hours)
 		_, err := req.ParseMixinRecipient(ctx, nil, extra)
 		require.Error(t, err)
 	}
-}
-
-// The same untagged request can have a saved legacy result from before the upgrade.
-func TestEthereumProposalKeepsStoredVersion(t *testing.T) {
-	ctx := common.EnableTestEnvironment(t.Context())
-	signer := testEthereumPublicKey(testEthereumKeyDummyHolder)
-	observer := testEthereumPublicKey(testEthereumKeyObserver)
-	const activationSequence uint64 = 100
-	for _, chain := range []byte{common.SafeChainEthereum, common.SafeChainPolygon} {
-		req := &common.Request{
-			Id: "0ca34767-3a70-4a28-afd9-51c9bce4ecf5", Holder: testEthereumPublicKey(testEthereumAtomicKeyHolder),
-			Action: common.ActionEthereumSafeProposeAccount, Curve: common.SafeChainCurve(chain),
-		}
-		cfg, err := req.ParseMixinRecipient(ctx, nil, testRecipient())
-		require.NoError(t, err)
-		require.Empty(t, cfg.Observer)
-		legacy, guard, err := ethereum.BuildGnosisSafe(ctx, "", req.Holder, signer, observer, req.Id, cfg.Timelock, chain)
-		require.NoError(t, err)
-		stored := legacy.Marshal()
-		for _, tc := range []struct {
-			activationSequence uint64
-			sequence           uint64
-		}{{0, 101}, {activationSequence, 99}, {activationSequence, 100}} {
-			req.Sequence = tc.sequence
-			proposal, tx, err := buildEthereumAccountProposal(ctx, req, tc.activationSequence, signer, observer, cfg.Timelock)
-			require.NoError(t, err)
-			require.NotNil(t, tx)
-			require.Equal(t, guard.RequestHash, tx.TransactionHash)
-			require.Equal(t, hex.EncodeToString(guard.Marshal()), tx.RawTransaction)
-			require.Equal(t, stored, proposal.Marshal())
-		}
-		req.Sequence = activationSequence + 1
-		proposal, tx, err := buildEthereumAccountProposal(ctx, req, activationSequence, signer, observer, cfg.Timelock)
-		require.NoError(t, err)
-		require.Nil(t, tx)
-		account, err := ethereum.UnmarshalGnosisSafe(proposal.Marshal())
-		require.NoError(t, err)
-		require.EqualValues(t, ethereum.SafeVersionAtomic, account.Version)
-		require.NotEqual(t, legacy.Address, account.Address)
-		saved, err := ethereum.UnmarshalGnosisSafe(stored)
-		require.NoError(t, err)
-		require.EqualValues(t, ethereum.SafeVersionLegacy, saved.Version)
-		require.Equal(t, legacy.Address, saved.Address)
-		require.Equal(t, guard.RequestHash, saved.RequestHash)
-		require.Empty(t, saved.SetupHash)
-	}
-}
-
-func TestProcessEnableEVMAtomic(t *testing.T) {
-	require := require.New(t)
-	ctx := common.EnableTestEnvironment(t.Context())
-	node, db := testBuildNode(ctx, require, t.TempDir())
-	t.Cleanup(func() { require.NoError(node.store.Close()) })
-	t.Cleanup(func() { require.NoError(db.Close()) })
-
-	holder := testEthereumPublicKey(testEthereumKeyDummyHolder)
-
-	// Invalid activation requests (wrong curve or non-empty extra) must fail without activating.
-	for _, tc := range []struct {
-		name  string
-		curve byte
-		extra []byte
-	}{
-		{"wrong curve", common.CurveSecp256k1ECDSAPolygon, nil},
-		{"non-empty extra", common.CurveSecp256k1ECDSAEthereum, []byte{1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			badID := uuid.Must(uuid.NewV4()).String()
-			out := testBuildObserverRequest(ctx, node, badID, holder, common.ActionObserverEnableEVMAtomic, tc.extra, tc.curve)
-			testStep(ctx, require, node, out)
-
-			req, err := node.store.ReadRequest(ctx, badID)
-			require.NoError(err)
-			require.NotNil(req)
-			require.EqualValues(common.RequestStateFailed, req.State)
-
-			seq, err := node.store.ReadEVMAtomicActivationSequence(ctx)
-			require.NoError(err)
-			require.Zero(seq)
-		})
-	}
-
-	// First valid activation with a random request ID establishes the boundary;
-	// subsequent retries or activations with new random IDs preserve it.
-	testEnableEVMAtomic(ctx, require, node)
 }
 
 func testPrepareOfflineEthereumKeeper(t *testing.T) (context.Context, *Node, string, string) {
@@ -524,64 +401,66 @@ func testPrepareOfflineEthereumKeeper(t *testing.T) (context.Context, *Node, str
 		require.NoError(node.store.WriteKeyFromRequest(ctx, req, int(key.role), make([]byte, 32), common.RequestFlagNone))
 	}
 	testEthereumUpdateAccountPrice(ctx, require, node)
+	sequence++
 	return ctx, node, signerPub, observerPub
 }
 
-func TestEthereumDuplicateHolderProposalAcrossActivation(t *testing.T) {
+func TestEthereumRejectsUntaggedAndDuplicateProposals(t *testing.T) {
 	require := require.New(t)
-	ctx, node, signerPub, observerPub := testPrepareOfflineEthereumKeeper(t)
-
+	ctx, node, _, _ := testPrepareOfflineEthereumKeeper(t)
 	holder := testEthereumPublicKey(testEthereumAtomicKeyHolder)
 	price := decimal.NewFromFloat(testAccountPriceAmount)
+	for i, extra := range [][]byte{testRecipient(), testEthereumRecipient(), testEthereumRecipient()} {
+		sequence++
+		id := uuid.Must(uuid.NewV4()).String()
+		out := testBuildHolderRequest(ctx, node, id, holder, common.ActionEthereumSafeProposeAccount, testAccountPriceAssetId, extra, price)
+		testStep(ctx, require, node, out)
+		req, err := node.store.ReadRequest(ctx, id)
+		require.NoError(err)
+		sp, err := node.store.ReadSafeProposal(ctx, id)
+		require.NoError(err)
+		if i == 1 {
+			require.EqualValues(common.RequestStateDone, req.State)
+			require.NotNil(sp)
+			require.True(sp.IsValidEthereumProposal())
+		} else {
+			require.EqualValues(common.RequestStateFailed, req.State)
+			require.Nil(sp)
+		}
+	}
+}
 
-	// Propose legacy account before activation.
-	legacyID := uuid.Must(uuid.NewV4()).String()
-	out := testBuildHolderRequest(ctx, node, legacyID, holder, common.ActionEthereumSafeProposeAccount, testAccountPriceAssetId, testRecipient(), price)
+func TestEthereumRejectsLegacyApproval(t *testing.T) {
+	require := require.New(t)
+	ctx, node, signer, observer := testPrepareOfflineEthereumKeeper(t)
+	sp, guard := testStoreLegacyEthereumProposal(ctx, require, node, signer, observer)
+	sig := testEthereumSignMessage(require, testEthereumKeyHolder, guard.Message)
+	extra := append(uuid.FromStringOrNil(sp.RequestId).Bytes(), sig...)
+	id := uuid.Must(uuid.NewV4()).String()
+	out := testBuildObserverRequest(ctx, node, id, sp.Holder, common.ActionEthereumSafeApproveAccount, extra, common.CurveSecp256k1ECDSAPolygon)
 	testStep(ctx, require, node, out)
-
-	legacyProposal, err := node.store.ReadSafeProposal(ctx, legacyID)
+	req, err := node.store.ReadRequest(ctx, id)
 	require.NoError(err)
-	require.NotNil(legacyProposal)
-	require.False(ethereum.IsAtomicSafe(legacyProposal.Extra))
-	require.Equal(signerPub, legacyProposal.Signer)
-	require.Equal(observerPub, legacyProposal.Observer)
-
-	// Activate atomic deployment, then submit a second proposal for the same holder.
-	testEnableEVMAtomic(ctx, require, node)
-	dupID := uuid.Must(uuid.NewV4()).String()
-	dupOut := testBuildHolderRequest(ctx, node, dupID, holder, common.ActionEthereumSafeProposeAccount, testAccountPriceAssetId, testRecipient(), price)
-	testStep(ctx, require, node, dupOut)
-
-	dupReq, err := node.store.ReadRequest(ctx, dupID)
+	require.EqualValues(common.RequestStateFailed, req.State)
+	safe, err := node.store.ReadSafe(ctx, sp.Holder)
 	require.NoError(err)
-	require.NotNil(dupReq)
-	require.EqualValues(common.RequestStateFailed, dupReq.State)
-
-	dupProposal, err := node.store.ReadSafeProposal(ctx, dupID)
-	require.NoError(err)
-	require.Nil(dupProposal)
-
-	byHolder, err := node.store.ReadSafeProposalByHolder(ctx, holder)
-	require.NoError(err)
-	require.NotNil(byHolder)
-	require.Equal(legacyID, byHolder.RequestId)
+	require.Nil(safe)
 }
 
 func TestApproveAtomicSafeOffline(t *testing.T) {
 	require := require.New(t)
 	ctx, node, signerPub, observerPub := testPrepareOfflineEthereumKeeper(t)
-	testEnableEVMAtomic(ctx, require, node)
 
 	holder := testEthereumPublicKey(testEthereumAtomicKeyHolder)
 	proposalID := uuid.Must(uuid.NewV4()).String()
 	price := decimal.NewFromFloat(testAccountPriceAmount)
-	out := testBuildHolderRequest(ctx, node, proposalID, holder, common.ActionEthereumSafeProposeAccount, testAccountPriceAssetId, testRecipient(), price)
+	out := testBuildHolderRequest(ctx, node, proposalID, holder, common.ActionEthereumSafeProposeAccount, testAccountPriceAssetId, testEthereumRecipient(), price)
 	testStep(ctx, require, node, out)
 
 	sp, err := node.store.ReadSafeProposal(ctx, proposalID)
 	require.NoError(err)
 	require.NotNil(sp)
-	require.True(ethereum.IsAtomicSafe(sp.Extra))
+	require.True(sp.IsValidEthereumProposal())
 	require.Equal(signerPub, sp.Signer)
 	require.Equal(observerPub, sp.Observer)
 

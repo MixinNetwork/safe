@@ -443,44 +443,14 @@ func (node *Node) closeEthereumAccountWithHolder(ctx context.Context, req *commo
 	return txs, ""
 }
 
-// The activation and the proposal are ordered by the same MTG. Approvals always
-// use the version saved in the proposal, even when they arrive after activation.
-func buildEthereumAccountProposal(ctx context.Context, req *common.Request, activationSequence uint64, signer, observer string, timelock time.Duration) (*ethereum.GnosisSafe, *store.Transaction, error) {
-	chain := common.SafeCurveChain(req.Curve)
-	if activationSequence > 0 && req.Sequence > activationSequence {
-		setup, err := ethereum.BuildAtomicSetup(req.Holder, signer, observer, req.Id, timelock, chain)
-		if err != nil {
-			return nil, nil, err
-		}
-		return setup.Account(), nil, nil
-	}
-
-	gs, guard, err := ethereum.BuildGnosisSafe(ctx, "", req.Holder, signer, observer, req.Id, timelock, chain)
-	if err != nil {
-		return nil, nil, err
-	}
-	tx := &store.Transaction{
-		TransactionHash: guard.RequestHash,
-		RawTransaction:  hex.EncodeToString(guard.Marshal()),
-		Holder:          req.Holder,
-		Chain:           chain,
-		AssetId:         common.SafeChainAssetId(chain),
-		State:           common.RequestStateInitial,
-		RequestId:       req.Id,
-		CreatedAt:       req.CreatedAt,
-		UpdatedAt:       req.CreatedAt,
-	}
-	return gs, tx, nil
-}
-
 func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *common.Request) ([]*mtg.Transaction, string) {
 	if req.Role != common.RequestRoleHolder {
 		panic(req.Role)
 	}
 	switch req.Curve {
-	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAMVM, common.CurveSecp256k1ECDSAPolygon:
+	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAPolygon:
 	default:
-		panic(req.Curve)
+		return node.failRequest(ctx, req, "")
 	}
 	rce := req.ExtraBytes()
 	ver, err := node.group.ReadKernelTransactionUntilSufficient(ctx, req.MixinHash.String())
@@ -550,11 +520,7 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		return node.refundAndFailRequest(ctx, req, arp.Receivers, int(arp.Threshold))
 	}
 
-	activationSequence, err := node.store.ReadEVMAtomicActivationSequence(ctx)
-	if err != nil {
-		panic(err)
-	}
-	gs, guardTx, err := buildEthereumAccountProposal(ctx, req, activationSequence, signer, observer, arp.Timelock)
+	gs, err := ethereum.BuildGnosisSafe(req.Holder, signer, observer, arp.Timelock, chain)
 	if err != nil {
 		return node.refundAndFailRequest(ctx, req, arp.Receivers, int(arp.Threshold))
 	}
@@ -596,11 +562,7 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		CreatedAt: req.CreatedAt,
 		UpdatedAt: req.CreatedAt,
 	}
-	if guardTx != nil {
-		err = node.store.WriteEthereumSafeProposalWithRequest(ctx, sp, guardTx, txs, req)
-	} else {
-		err = node.store.WriteSafeProposalWithRequest(ctx, sp, txs, req)
-	}
+	err = node.store.WriteSafeProposalWithRequest(ctx, sp, txs, req)
 	if err != nil {
 		panic(err)
 	}
@@ -612,22 +574,19 @@ func (node *Node) processEthereumSafeApproveAccount(ctx context.Context, req *co
 		panic(req.Role)
 	}
 	switch req.Curve {
-	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAMVM, common.CurveSecp256k1ECDSAPolygon:
+	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAPolygon:
 	default:
-		panic(req.Curve)
+		return node.failRequest(ctx, req, "")
 	}
 	old, err := node.store.ReadSafe(ctx, req.Holder)
 	if err != nil {
 		panic(fmt.Errorf("store.ReadSafe(%s) => %v", req.Holder, err))
-	} else if old != nil && old.State != common.RequestStatePending {
+	} else if old != nil {
 		return node.failRequest(ctx, req, "")
 	}
 	chain := common.SafeCurveChain(req.Curve)
-	_, assetId := node.ethereumParams(chain)
-	safeAssetId := node.getBondAssetId(ctx, node.conf.PolygonKeeperDepositEntry, assetId, req.Holder)
-
 	extra := req.ExtraBytes()
-	if len(extra) < 64 {
+	if len(extra) != 16+65 {
 		return node.failRequest(ctx, req, "")
 	}
 	rid, err := uuid.FromBytes(extra[:16])
@@ -641,10 +600,22 @@ func (node *Node) processEthereumSafeApproveAccount(ctx context.Context, req *co
 		return node.failRequest(ctx, req, "")
 	} else if sp.Holder != req.Holder {
 		return node.failRequest(ctx, req, "")
-	} else if sp.Chain != chain {
+	} else if sp.Chain != chain || !sp.IsValidEthereumProposal() {
 		return node.failRequest(ctx, req, "")
 	}
-
+	err = ethereum.VerifyAtomicApproval(ctx, sp.Holder, sp.Observer, sp.RequestId, sp.Address, sp.Timelock, sp.Chain, extra[16:])
+	if err != nil {
+		return node.failRequest(ctx, req, "")
+	}
+	proposal, err := node.store.ReadRequest(ctx, sp.RequestId)
+	if err != nil {
+		panic(err)
+	}
+	if proposal == nil || proposal.Action != common.ActionEthereumSafeProposeAccount || proposal.Curve != req.Curve || proposal.Holder != req.Holder {
+		return node.failRequest(ctx, req, "")
+	}
+	_, assetId := node.ethereumParams(chain)
+	safeAssetId := node.getBondAssetId(ctx, node.conf.PolygonKeeperDepositEntry, assetId, req.Holder)
 	safe := &store.Safe{
 		Holder:      sp.Holder,
 		Chain:       sp.Chain,
@@ -657,96 +628,11 @@ func (node *Node) processEthereumSafeApproveAccount(ctx context.Context, req *co
 		Receivers:   sp.Receivers,
 		Threshold:   sp.Threshold,
 		RequestId:   req.Id,
-		State:       SafeStatePending,
-		Nonce:       0,
+		State:       SafeStateApproved,
+		Nonce:       0, // Factory setup consumes no Safe nonce.
 		SafeAssetId: safeAssetId,
 		CreatedAt:   req.CreatedAt,
 		UpdatedAt:   req.CreatedAt,
-	}
-	if ethereum.IsAtomicSafe(sp.Extra) {
-		if old != nil {
-			return node.failRequest(ctx, req, "")
-		}
-		return node.approveAtomicSafe(ctx, req, sp, safe, extra[16:])
-	}
-
-	gs, err := ethereum.UnmarshalGnosisSafe(sp.Extra)
-	logger.Printf("ethereum.UnmarshalGnosisSafe(%s) => %v %v", sp.Extra, gs, err)
-	if err != nil {
-		panic(err)
-	}
-	tx, err := node.store.ReadTransaction(ctx, gs.RequestHash)
-	if err != nil {
-		panic(fmt.Errorf("store.ReadTransaction(%s) => %v %v", gs.RequestHash, tx, err))
-	}
-	if tx == nil {
-		return node.failRequest(ctx, req, "")
-	}
-	rawB := common.DecodeHexOrPanic(tx.RawTransaction)
-	t, err := ethereum.UnmarshalSafeTransaction(rawB)
-	logger.Printf("ethereum.UnmarshalSafeTransaction(%v) => %v %v", rawB, t, err)
-	if err != nil {
-		panic(err)
-	}
-	if h := t.GetRequestHash(sp.RequestId); h != tx.TransactionHash {
-		logger.Printf("inconsistent safe tx hash: %s, %s", h, tx.TransactionHash)
-		return node.failRequest(ctx, req, "")
-	}
-
-	err = ethereum.VerifyMessageSignature(req.Holder, t.Message, extra[16:], true)
-	logger.Printf("ethereum.VerifyMessageSignature(%v) => %v", req, err)
-	if err != nil {
-		return node.failRequest(ctx, req, "")
-	}
-	_, pubs := ethereum.GetSortedSafeOwners(sp.Holder, sp.Signer, sp.Observer)
-	logger.Printf("ethereum.GetSortedSafeOwners(%s, %s, %s) => %v", sp.Holder, sp.Signer, sp.Observer, pubs)
-	for i, pub := range pubs {
-		if pub == sp.Holder {
-			t.Signatures[i] = extra[16:]
-		}
-	}
-
-	err = node.store.WriteUnfinishedSafe(ctx, safe)
-	if err != nil {
-		panic(fmt.Errorf("store.WriteUnfinishedSafe(%v) => %v", safe, err))
-	}
-
-	hash := ethereum.HashMessageForSignature(hex.EncodeToString(t.Message))
-	sr := &store.SignatureRequest{
-		TransactionHash: tx.TransactionHash,
-		InputIndex:      0,
-		Signer:          sp.Signer,
-		Curve:           req.Curve,
-		Message:         hex.EncodeToString(hash),
-		State:           common.RequestStateInitial,
-		CreatedAt:       req.CreatedAt,
-		UpdatedAt:       req.CreatedAt,
-	}
-	sr.RequestId = common.UniqueId(req.Id, sr.Message)
-	txs := node.buildSignerSignRequests(ctx, req, []*store.SignatureRequest{sr}, safe.Path)
-	if len(txs) == 0 {
-		return node.failRequest(ctx, req, "")
-	}
-
-	err = node.store.WriteSignatureRequestsWithRequest(ctx, []*store.SignatureRequest{sr}, tx.TransactionHash, hex.EncodeToString(t.Marshal()), req, txs)
-	logger.Printf("store.WriteSignatureRequestsWithRequest(%s, %d, %v) => %v", tx.TransactionHash, 1, req, err)
-	if err != nil {
-		panic(err)
-	}
-	return txs, ""
-}
-
-func (node *Node) approveAtomicSafe(ctx context.Context, req *common.Request, sp *store.SafeProposal, safe *store.Safe, signature []byte) ([]*mtg.Transaction, string) {
-	err := ethereum.VerifyAtomicApproval(ctx, sp.Holder, sp.Observer, sp.RequestId, sp.Address, sp.Timelock, sp.Chain, signature)
-	if err != nil {
-		return node.failRequest(ctx, req, "")
-	}
-	proposal, err := node.store.ReadRequest(ctx, sp.RequestId)
-	if err != nil {
-		panic(err)
-	}
-	if proposal == nil {
-		return node.failRequest(ctx, req, "")
 	}
 	stx := node.buildStorageTransaction(ctx, req, []byte(common.Base91Encode(sp.Extra)))
 	if stx == nil {
@@ -758,8 +644,6 @@ func (node *Node) approveAtomicSafe(ctx context.Context, req *common.Request, sp
 		return node.failRequest(ctx, req, proposal.AssetId)
 	}
 	txs := []*mtg.Transaction{stx, response}
-	// setup executes through the factory and consumes no Safe nonce.
-	safe.State = SafeStateApproved
 	err = node.store.WriteSafeWithRequest(ctx, safe, txs, req)
 	if err != nil {
 		panic(err)
@@ -1207,6 +1091,11 @@ func (node *Node) processEthereumSafeSignatureResponse(ctx context.Context, req 
 		panic(req.Role)
 	}
 
+	// Pending Safes belong to the retired two-step setup. Ignore late Guard signatures.
+	if safe.State == common.RequestStatePending {
+		return node.failRequest(ctx, req, "")
+	}
+
 	sig := req.ExtraBytes()
 	msg := common.DecodeHexOrPanic(old.Message)
 	err := ethereum.VerifyHashSignature(safe.Signer, msg, sig, false)
@@ -1250,52 +1139,6 @@ func (node *Node) processEthereumSafeSignatureResponse(ctx context.Context, req 
 		t.Signatures[i] = sig
 	}
 	raw := hex.EncodeToString(t.Marshal())
-
-	if safe.State == common.RequestStatePending {
-		sp, err := node.store.ReadSafeProposalByAddress(ctx, safe.Address)
-		if err != nil {
-			panic(fmt.Errorf("store.ReadSafeProposalByAddress(%s) => %v", safe.Address, err))
-		}
-		spr, err := node.store.ReadRequest(ctx, sp.RequestId)
-		if err != nil {
-			panic(fmt.Errorf("store.ReadRequest(%s) => %v", sp.RequestId, err))
-		}
-
-		stx := node.buildStorageTransaction(ctx, req, []byte(common.Base91Encode(safe.Extra)))
-		if stx == nil {
-			return node.failRequest(ctx, req, "")
-		}
-		txs := []*mtg.Transaction{stx}
-
-		typ := byte(common.ActionEthereumSafeApproveAccount)
-		crv := common.SafeChainCurve(safe.Chain)
-		id := common.UniqueId(req.Id, safe.Address)
-		tx := node.buildObserverResponseWithAssetAndStorageTraceId(ctx, id, req.Output, typ, crv, spr.AssetId, spr.Amount.String(), stx.TraceId)
-		if tx == nil {
-			return node.failRequest(ctx, req, spr.AssetId)
-		}
-		txs = append(txs, tx)
-
-		chainId := ethereum.GetEvmChainID(int64(sp.Chain))
-		timelock := uint64(sp.Timelock / time.Hour)
-		observer, err := ethereum.ParseEthereumCompressedPublicKey(sp.Observer)
-		if err != nil {
-			panic(fmt.Errorf("ethereum.ParseEthereumCompressedPublicKey(%s) => %v %v", sp.Observer, observer, err))
-		}
-		gt, err := ethereum.CreateEnableGuardTransaction(ctx, chainId, sp.RequestId, sp.Address, observer.Hex(), new(big.Int).SetUint64(timelock))
-		if err != nil {
-			panic(err)
-		}
-		if !bytes.Equal(gt.Data, t.Data) {
-			panic(fmt.Errorf("invalid safe guard transaction %x %x", gt.Data, t.Data))
-		}
-
-		err = node.store.FinishSafeWithRequest(ctx, old.TransactionHash, raw, req, safe, txs)
-		if err != nil {
-			panic(err)
-		}
-		return txs, ""
-	}
 
 	sbm, err := node.store.ReadAllEthereumTokenBalancesMap(ctx, safe.Address)
 	logger.Printf("store.ReadAllEthereumTokenBalancesMap(%s) => %v %v", safe.Address, sbm, err)

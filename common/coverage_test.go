@@ -331,8 +331,23 @@ func TestCoverageRequestValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, holder, parsed.Observer)
 	proposal.Action = ActionEthereumSafeProposeAccount
-	_, err = proposal.ParseMixinRecipient(ctx, nil, withObserver)
-	require.NoError(t, err)
+	for _, payload := range [][]byte{extra, withObserver} {
+		_, err = proposal.ParseMixinRecipient(ctx, nil, payload)
+		require.Error(t, err)
+		tagged := append([]byte("MSA"), payload...)
+		parsed, err = proposal.ParseMixinRecipient(ctx, nil, tagged)
+		require.NoError(t, err)
+		require.Equal(t, time.Hour, parsed.Timelock)
+		require.Equal(t, []string{receiver.String()}, parsed.Receivers)
+		require.Equal(t, byte(1), parsed.Threshold)
+	}
+	require.Equal(t, holder, parsed.Observer)
+	for _, prefix := range []string{"", "M", "MS", "BAD", "MSA\x02"} {
+		_, err = proposal.ParseMixinRecipient(ctx, nil, append([]byte(prefix), extra...))
+		require.Error(t, err)
+	}
+	_, err = proposal.ParseMixinRecipient(ctx, nil, []byte("MSA"))
+	require.Error(t, err)
 	proposal.Action = 0xff
 	require.Panics(t, func() { proposal.ParseMixinRecipient(ctx, nil, extra) })
 

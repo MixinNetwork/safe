@@ -66,12 +66,6 @@ func (node *Node) Boot(ctx context.Context) {
 			panic(fmt.Errorf("MultiSendCallOnly check failed on EVM chain %d: %w", ethereum.GetEvmChainID(int64(chain)), err))
 		}
 	}
-	if node.conf.EnableEVMAtomic {
-		err := node.enableEVMAtomic(ctx)
-		if err != nil {
-			panic(err)
-		}
-	}
 
 	for _, chain := range []byte{
 		common.SafeChainBitcoin,
@@ -104,19 +98,6 @@ func (node *Node) Boot(ctx context.Context) {
 	go node.safeKeyLoop(ctx, common.SafeChainEthereum)
 	go node.sendAccountApprovals(ctx)
 	node.snapshotsLoop(ctx)
-}
-
-func (node *Node) enableEVMAtomic(ctx context.Context) error {
-	seq, err := node.keeperStore.ReadEVMAtomicActivationSequence(ctx)
-	if err != nil {
-		return err
-	}
-	if seq > 0 {
-		logger.Printf("EVM atomic activation enabled at sequence %d", seq)
-		return nil
-	}
-	id := uuid.Must(uuid.NewV4()).String()
-	return node.sendKeeperResponse(ctx, node.bitcoinDummyHolder(), common.ActionObserverEnableEVMAtomic, common.SafeChainEthereum, id, nil)
 }
 
 func (node *Node) sendPriceInfo(ctx context.Context, chain byte) error {
@@ -201,6 +182,9 @@ func (node *Node) sendAccountApprovals(ctx context.Context) {
 				action = common.ActionBitcoinSafeApproveAccount
 				extra = append(rid.Bytes(), sig...)
 			case common.SafeChainPolygon, common.SafeChainEthereum:
+				if !sp.IsValidEthereumProposal() {
+					continue
+				}
 				_, assetId, _ = node.ethereumParams(sp.Chain)
 				sig, err := hex.DecodeString(account.Signature.String)
 				if err != nil {
@@ -450,6 +434,13 @@ func (node *Node) handleKeeperResponse(ctx context.Context, s *mixin.SafeSnapsho
 	data, err = common.Base91Decode(string(data))
 	if err != nil || len(data) < 32 {
 		panic(fmt.Errorf("common.Base91Decode(%s) => %d %v", m, len(data), err))
+	}
+	if op.Type == common.ActionEthereumSafeProposeAccount || op.Type == common.ActionEthereumSafeApproveAccount {
+		// Replayed responses with the old account encoding must not restart setup.
+		_, err = ethereum.UnmarshalGnosisSafe(data)
+		if err != nil {
+			return true, nil
+		}
 	}
 	if accountApproval {
 		valid, err := node.checkAccountApprovalPayment(ctx, op, s, data)

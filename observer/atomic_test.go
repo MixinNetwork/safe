@@ -64,35 +64,34 @@ func testAtomicObserverNode(t *testing.T) (*Node, *SQLite3Store, *keeperstore.SQ
 
 func TestObserverAtomicGetSafeStatus(t *testing.T) {
 	_, pubs := testAtomicObserverKeys(t)
-	requestID := uuid.Must(uuid.NewV4()).String()
-	legacy, _, err := ethereum.BuildGnosisSafe(t.Context(), "", pubs[0], pubs[1], pubs[2], requestID, 24*time.Hour, common.SafeChainPolygon)
-	require.NoError(t, err)
-	atomicSetup, err := ethereum.BuildAtomicSetup(pubs[0], pubs[1], pubs[2], requestID, 24*time.Hour, common.SafeChainPolygon)
+	gs, err := ethereum.BuildGnosisSafe(pubs[0], pubs[1], pubs[2], 24*time.Hour, common.SafeChainPolygon)
 	require.NoError(t, err)
 
 	deployed := &Account{DeployedAt: sql.NullTime{Time: time.Now().UTC(), Valid: true}}
 	undeployed := &Account{}
 
-	require.Equal(t, "proposed", getSafeStatus(nil, nil))
-	require.Equal(t, "failed", getSafeStatus(&keeperstore.Safe{Chain: common.SafeChainPolygon, State: common.RequestStateFailed, Extra: atomicSetup.Account().Marshal()}, deployed))
-	require.Equal(t, "pending", getSafeStatus(&keeperstore.Safe{Chain: common.SafeChainPolygon, State: common.RequestStatePending, Extra: legacy.Marshal()}, deployed))
-	require.Equal(t, "approved", getSafeStatus(&keeperstore.Safe{Chain: common.SafeChainPolygon, State: common.RequestStateDone, Extra: legacy.Marshal()}, nil))
-	require.Equal(t, "approved", getSafeStatus(&keeperstore.Safe{Chain: common.SafeChainBitcoin, State: common.RequestStateDone}, nil))
-	require.Equal(t, "pending", getSafeStatus(&keeperstore.Safe{Chain: common.SafeChainPolygon, State: common.RequestStateDone, Extra: atomicSetup.Account().Marshal()}, nil))
-	require.Equal(t, "pending", getSafeStatus(&keeperstore.Safe{Chain: common.SafeChainEthereum, State: common.RequestStateDone, Extra: atomicSetup.Account().Marshal()}, undeployed))
-	require.Equal(t, "approved", getSafeStatus(&keeperstore.Safe{Chain: common.SafeChainPolygon, State: common.RequestStateDone, Extra: atomicSetup.Account().Marshal()}, deployed))
+	atomicProposal := &keeperstore.SafeProposal{Chain: common.SafeChainPolygon, Address: gs.Address, Timelock: 24 * time.Hour, Extra: gs.Marshal()}
+	legacyProposal := &keeperstore.SafeProposal{Chain: common.SafeChainPolygon, Extra: testLegacyAccountExtra()}
+	bitcoinProposal := &keeperstore.SafeProposal{Chain: common.SafeChainBitcoin}
+	done := &keeperstore.Safe{State: common.RequestStateDone}
+	require.Equal(t, "proposed", getSafeStatus(atomicProposal, nil, undeployed))
+	require.Equal(t, "failed", getSafeStatus(atomicProposal, &keeperstore.Safe{State: common.RequestStateFailed}, deployed))
+	require.Equal(t, "failed", getSafeStatus(legacyProposal, nil, undeployed))
+	require.Equal(t, "failed", getSafeStatus(legacyProposal, &keeperstore.Safe{State: common.RequestStatePending}, undeployed))
+	require.Equal(t, "failed", getSafeStatus(legacyProposal, done, undeployed))
+	require.Equal(t, "approved", getSafeStatus(legacyProposal, done, deployed))
+	require.Equal(t, "approved", getSafeStatus(bitcoinProposal, done, nil))
+	require.Equal(t, "pending", getSafeStatus(atomicProposal, done, nil))
+	require.Equal(t, "pending", getSafeStatus(atomicProposal, done, undeployed))
+	require.Equal(t, "approved", getSafeStatus(atomicProposal, done, deployed))
 }
 
-func TestObserverEnableEVMAtomic(t *testing.T) {
-	ctx := t.Context()
-	node, _, ks := testAtomicObserverNode(t)
+func testLegacyAccountExtra() []byte {
+	return []byte("\x00\x00\x00\x18\x00\x2a0x163ddFa96aD7a4a0F8fe22918df4F9c69E6A1a17\x00\x40" + mcrypto.Sha256Hash([]byte("legacy guard")).String())
+}
 
-	require.NoError(t, ks.WriteProperty(ctx, "evm-atomic-activation-sequence", "123"))
-	require.NoError(t, node.enableEVMAtomic(ctx))
-
-	badNode, _, badKS := testAtomicObserverNode(t)
-	require.NoError(t, badKS.WriteProperty(ctx, "evm-atomic-activation-sequence", "0"))
-	require.Error(t, badNode.enableEVMAtomic(ctx))
+func TestObserverRejectsLegacyDeployment(t *testing.T) {
+	require.ErrorContains(t, (&Node{}).deployEthereumGnosisSafeAccount(t.Context(), testLegacyAccountExtra()), "invalid EVM account prefix")
 }
 
 func TestObserverCheckAccountApprovalPayment(t *testing.T) {
@@ -101,9 +100,9 @@ func TestObserverCheckAccountApprovalPayment(t *testing.T) {
 	_, pubs := testAtomicObserverKeys(t)
 
 	requestID := uuid.Must(uuid.NewV4()).String()
-	setup, err := ethereum.BuildAtomicSetup(pubs[0], pubs[1], pubs[2], requestID, 24*time.Hour, common.SafeChainPolygon)
+	gs, err := ethereum.BuildGnosisSafe(pubs[0], pubs[1], pubs[2], 24*time.Hour, common.SafeChainPolygon)
 	require.NoError(t, err)
-	extra := setup.Account().Marshal()
+	extra := gs.Marshal()
 
 	oldAsset := uuid.Must(uuid.NewV4()).String()
 	newAsset := uuid.Must(uuid.NewV4()).String()
@@ -118,6 +117,7 @@ func TestObserverCheckAccountApprovalPayment(t *testing.T) {
 		Amount:     oldAmount,
 		Role:       common.RequestRoleHolder,
 		Action:     common.ActionEthereumSafeProposeAccount,
+		ExtraHEX:   "4d534100180101e459de8b4edd44ffa119b1d707f8521a",
 		Curve:      common.CurveSecp256k1ECDSAPolygon,
 		Holder:     pubs[0],
 		State:      common.RequestStateInitial,
@@ -134,7 +134,7 @@ func TestObserverCheckAccountApprovalPayment(t *testing.T) {
 		Observer:  pubs[2],
 		Timelock:  24 * time.Hour,
 		Path:      "00000000",
-		Address:   setup.Account().Address,
+		Address:   gs.Address,
 		Extra:     extra,
 		Receivers: []string{uuid.Must(uuid.NewV4()).String()},
 		Threshold: 1,
@@ -198,10 +198,10 @@ func TestObserverCheckAccountApprovalPayment(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, valid)
 
-	// Mismatched stored extra (different setup hash for same address) is rejected.
-	otherSetup, err := ethereum.BuildAtomicSetup(pubs[0], pubs[1], pubs[2], uuid.Must(uuid.NewV4()).String(), 24*time.Hour, common.SafeChainPolygon)
-	require.NoError(t, err)
-	valid, err = node.checkAccountApprovalPayment(ctx, op, snap, otherSetup.Account().Marshal())
+	// Mismatched stored extra (different timelock for the same address) is rejected.
+	other := *gs
+	other.Sequence++
+	valid, err = node.checkAccountApprovalPayment(ctx, op, snap, other.Marshal())
 	require.NoError(t, err)
 	require.False(t, valid)
 }
@@ -212,9 +212,9 @@ func TestObserverHTTPApproveAtomicAccount(t *testing.T) {
 	privs, pubs := testAtomicObserverKeys(t)
 
 	requestID := uuid.Must(uuid.NewV4()).String()
-	setup, err := ethereum.BuildAtomicSetup(pubs[0], pubs[1], pubs[2], requestID, 24*time.Hour, common.SafeChainPolygon)
+	gs, err := ethereum.BuildGnosisSafe(pubs[0], pubs[1], pubs[2], 24*time.Hour, common.SafeChainPolygon)
 	require.NoError(t, err)
-	addr := setup.Account().Address
+	addr := gs.Address
 	now := time.Now().UTC()
 
 	req := &common.Request{
@@ -225,6 +225,7 @@ func TestObserverHTTPApproveAtomicAccount(t *testing.T) {
 		Amount:     decimal.NewFromInt(1),
 		Role:       common.RequestRoleHolder,
 		Action:     common.ActionEthereumSafeProposeAccount,
+		ExtraHEX:   "4d534100180101e459de8b4edd44ffa119b1d707f8521a",
 		Curve:      common.CurveSecp256k1ECDSAPolygon,
 		Holder:     pubs[0],
 		State:      common.RequestStateInitial,
@@ -242,7 +243,7 @@ func TestObserverHTTPApproveAtomicAccount(t *testing.T) {
 		Timelock:  24 * time.Hour,
 		Path:      "00000000",
 		Address:   addr,
-		Extra:     setup.Account().Marshal(),
+		Extra:     gs.Marshal(),
 		Receivers: []string{uuid.Must(uuid.NewV4()).String()},
 		Threshold: 1,
 		CreatedAt: now,
@@ -274,10 +275,10 @@ func TestObserverDeployAtomicSafeAndPendingDepositGuard(t *testing.T) {
 	_, pubs := testAtomicObserverKeys(t)
 
 	requestID := uuid.Must(uuid.NewV4()).String()
-	setup, err := ethereum.BuildAtomicSetup(pubs[0], pubs[1], pubs[2], requestID, 24*time.Hour, common.SafeChainPolygon)
+	gs, err := ethereum.BuildGnosisSafe(pubs[0], pubs[1], pubs[2], 24*time.Hour, common.SafeChainPolygon)
 	require.NoError(t, err)
-	addr := setup.Account().Address
-	extra := setup.Account().Marshal()
+	addr := gs.Address
+	extra := gs.Marshal()
 	now := time.Now().UTC()
 
 	req := &common.Request{
@@ -317,9 +318,9 @@ func TestObserverDeployAtomicSafeAndPendingDepositGuard(t *testing.T) {
 	require.NoError(t, ks.WriteSafeWithRequest(ctx, safe, nil, req))
 
 	// Inconsistent extra is rejected before any RPC call.
-	otherSetup, err := ethereum.BuildAtomicSetup(pubs[0], pubs[1], pubs[2], uuid.Must(uuid.NewV4()).String(), 24*time.Hour, common.SafeChainPolygon)
-	require.NoError(t, err)
-	require.ErrorContains(t, node.deployEthereumGnosisSafeAccount(ctx, otherSetup.Account().Marshal()), "inconsistent keeper response")
+	other := *gs
+	other.Sequence++
+	require.ErrorContains(t, node.deployEthereumGnosisSafeAccount(ctx, other.Marshal()), "inconsistent keeper response")
 
 	// Pending deposit confirmation defers while observer account is missing or undeployed.
 	require.NoError(t, obsStore.WriteAssetMeta(ctx, &Asset{

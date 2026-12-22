@@ -1098,7 +1098,7 @@ func (node *Node) renderAccount(ctx context.Context, w http.ResponseWriter, r *h
 			"script":        hex.EncodeToString(wsa.Script),
 			"keys":          node.viewSafeXPubs(r.Context(), sp),
 			"safe_asset_id": safeAssetId,
-			"state":         getSafeStatus(safe, nil),
+			"state":         getSafeStatus(sp, safe, nil),
 		})
 	case common.SafeChainPolygon, common.SafeChainEthereum:
 		balances, err := node.keeperStore.ReadAllEthereumTokenBalances(r.Context(), sp.Address)
@@ -1134,7 +1134,7 @@ func (node *Node) renderAccount(ctx context.Context, w http.ResponseWriter, r *h
 			"nonce":            nonce,
 			"keys":             node.viewSafeXPubs(r.Context(), sp),
 			"safe_asset_id":    safeAssetId,
-			"state":            getSafeStatus(safe, account),
+			"state":            getSafeStatus(sp, safe, account),
 		})
 	default:
 		common.RenderJSON(w, r, http.StatusNotFound, map[string]any{"error": "chain"})

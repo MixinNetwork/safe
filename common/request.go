@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
@@ -40,7 +41,6 @@ const (
 	ActionObserverUpdateNetworkStatus = 103
 	ActionObserverHolderDeposit       = 104
 	ActionObserverSetOperationParams  = 106
-	ActionObserverEnableEVMAtomic     = 107
 
 	// For all Bitcoin like chains
 	ActionBitcoinSafeProposeAccount            = 110
@@ -101,12 +101,6 @@ type AccountProposal struct {
 	Observer  string
 }
 
-// An ordered Observer request activates atomic deployment for both EVM chains.
-func (r *Request) IsEVMAtomicActivation() bool {
-	return r.Role == RequestRoleObserver && r.Action == ActionObserverEnableEVMAtomic &&
-		r.Curve == CurveSecp256k1ECDSAEthereum && r.ExtraHEX == "" && r.Sequence > 0
-}
-
 func (req *Request) Operation() *Operation {
 	return &Operation{
 		Id:     req.Id,
@@ -155,6 +149,11 @@ func (req *Request) ParseMixinRecipient(ctx context.Context, client *mixin.Clien
 	switch req.Action {
 	case ActionBitcoinSafeProposeAccount:
 	case ActionEthereumSafeProposeAccount:
+		var ok bool
+		extra, ok = bytes.CutPrefix(extra, []byte(ethereum.SafeAccountPrefix))
+		if !ok {
+			return nil, fmt.Errorf("invalid EVM proposal prefix")
+		}
 	default:
 		panic(req.Action)
 	}

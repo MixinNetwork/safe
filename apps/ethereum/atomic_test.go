@@ -33,29 +33,20 @@ func atomicOwners(t *testing.T) []string {
 func TestAtomicSetupEncodingAndPrediction(t *testing.T) {
 	require.Equal(t, guardStorageSlot, crypto.Keccak256Hash([]byte("guard_manager.guard.address")).Hex())
 	keys := atomicOwners(t)
-	legacy, tx, err := BuildGnosisSafe(t.Context(), "", keys[0], keys[1], keys[2], securityTestRequestID, 24*time.Hour, ChainEthereum)
+	setup, err := newAtomicSafe(keys[0], keys[1], keys[2], 24*time.Hour, ChainEthereum)
 	require.NoError(t, err)
-	require.Equal(t, byte(SafeVersionLegacy), legacy.Version)
-	require.Equal(t, tx.RequestHash, legacy.RequestHash)
-	wire := []byte("\x00\x00\x00\x18\x00\x2a" + legacy.Address + "\x00\x40" + tx.RequestHash)
-	require.Equal(t, wire, legacy.Marshal())
-	require.False(t, IsAtomicSafe(wire))
+	account, err := BuildGnosisSafe(keys[0], keys[1], keys[2], 24*time.Hour, ChainEthereum)
+	require.NoError(t, err)
+	wire := []byte("MSA\x00\x00\x00\x18\x00\x2a" + account.Address)
+	require.Equal(t, wire, account.Marshal())
 	restored, err := UnmarshalGnosisSafe(wire)
 	require.NoError(t, err)
-	require.Equal(t, legacy, restored)
-
-	setup, err := BuildAtomicSetup(keys[0], keys[1], keys[2], securityTestRequestID, 24*time.Hour, ChainEthereum)
-	require.NoError(t, err)
-	account := setup.Account()
-	require.NotEqual(t, legacy.Address, account.Address)
-	require.True(t, IsAtomicSafe(account.Marshal()))
-	require.Empty(t, account.RequestHash)
-	restored, err = UnmarshalGnosisSafe(account.Marshal())
-	require.NoError(t, err)
 	require.Equal(t, account, restored)
-	unknown := account.Marshal()
-	unknown[3]++
-	for _, bad := range [][]byte{unknown, wire[:len(wire)-1], append(wire, 0), account.Marshal()[:4], append(account.Marshal(), 0)} {
+	badPrefix := account.Marshal()
+	badPrefix[0]++
+	prefixLen := len(SafeAccountPrefix)
+	withHash := append(account.Marshal(), []byte("\x00\x40"+crypto.Keccak256Hash(nil).Hex()[2:])...)
+	for _, bad := range [][]byte{badPrefix, withHash, withHash[prefixLen:], wire[prefixLen:], wire[:len(wire)-1], append(wire, 0), wire[:prefixLen]} {
 		_, err = UnmarshalGnosisSafe(bad)
 		require.Error(t, err)
 	}
@@ -89,16 +80,12 @@ func TestAtomicSetupEncodingAndPrediction(t *testing.T) {
 	require.Equal(t, setup.observer, common.BytesToAddress(second[89:121]))
 	require.Equal(t, big.NewInt(24), new(big.Int).SetBytes(second[121:]))
 
-	// Cross-check the original CREATE2 salt and bytecode layout for both versions.
-	for address, init := range map[string][]byte{legacy.Address: getInitializer(owners, 2), account.Address: setup.initializer} {
-		salt := crypto.Keccak256(crypto.Keccak256(init), packSaltArguments(new(big.Int).SetBytes(common.FromHex(predeterminedSaltNonce))))
-		codeHash := crypto.Keccak256(common.FromHex(accountContractCode), packSafeArguments(EthereumSafeL2Address))
-		hash := crypto.Keccak256([]byte{0xff}, common.FromHex(EthereumSafeProxyFactoryAddress), salt, codeHash)
-		require.Equal(t, address, common.BytesToAddress(hash).Hex())
-	}
-	require.Equal(t, "0x163ddFa96aD7a4a0F8fe22918df4F9c69E6A1a17", legacy.Address)
+	// Cross-check CREATE2 against the factory salt and bytecode layout.
+	salt := crypto.Keccak256(crypto.Keccak256(setup.initializer), packSaltArguments(new(big.Int).SetBytes(common.FromHex(predeterminedSaltNonce))))
+	codeHash := crypto.Keccak256(common.FromHex(accountContractCode), packSafeArguments(EthereumSafeL2Address))
+	hash := crypto.Keccak256([]byte{0xff}, common.FromHex(EthereumSafeProxyFactoryAddress), salt, codeHash)
+	require.Equal(t, account.Address, common.BytesToAddress(hash).Hex())
 	require.Equal(t, "0x699D99b0167BE09aE39D7A214Fbae1C6eea108e9", account.Address)
-	require.Equal(t, "f868cb31d7565575b1ab4621132a07930714473fc42a1bc600f29238a76fa8b7", account.SetupHash)
 	payment, err := CreateTransaction(t.Context(), TypeETHTx, 1, securityTestRequestID, account.Address, securityTestReceiver, EthereumEmptyAddress, "1", big.NewInt(0))
 	require.NoError(t, err)
 	parsed, err := UnmarshalSafeTransaction(payment.Marshal())
@@ -108,41 +95,36 @@ func TestAtomicSetupEncodingAndPrediction(t *testing.T) {
 
 func TestAtomicSetupProposal(t *testing.T) {
 	keys := atomicOwners(t)
-	_, err := BuildAtomicSetup(keys[0], "invalid", keys[2], securityTestRequestID, time.Hour, ChainEthereum)
+	_, err := BuildGnosisSafe(keys[0], "invalid", keys[2], time.Hour, ChainEthereum)
 	require.Error(t, err)
 	for _, badLock := range []time.Duration{0, -time.Hour, 90 * time.Minute, TimeLockMaximum + time.Hour} {
-		_, err = BuildAtomicSetup(keys[0], keys[1], keys[2], securityTestRequestID, badLock, ChainEthereum)
+		_, err = BuildGnosisSafe(keys[0], keys[1], keys[2], badLock, ChainEthereum)
 		require.Error(t, err)
 	}
-	_, err = BuildAtomicSetup(keys[0], keys[0], keys[2], securityTestRequestID, time.Hour, ChainEthereum)
+	_, err = BuildGnosisSafe(keys[0], keys[0], keys[2], time.Hour, ChainEthereum)
 	require.Error(t, err)
-	_, err = BuildAtomicSetup(keys[0], keys[1], keys[1], securityTestRequestID, time.Hour, ChainEthereum)
+	_, err = BuildGnosisSafe(keys[0], keys[1], keys[1], time.Hour, ChainEthereum)
 	require.Error(t, err)
 
-	setup, err := BuildAtomicSetup(keys[0], keys[1], keys[2], securityTestRequestID, time.Hour, ChainEthereum)
+	setup, err := BuildGnosisSafe(keys[0], keys[1], keys[2], time.Hour, ChainEthereum)
 	require.NoError(t, err)
-	other, err := BuildAtomicSetup(keys[0], keys[1], keys[2], "b568a84b-1f67-4e14-b76f-a4b28f3bb271", time.Hour, ChainEthereum)
+	saved, err := LoadAtomicSafe(keys[0], keys[1], keys[2], setup.Address, time.Hour, ChainEthereum)
 	require.NoError(t, err)
-	require.NotEqual(t, setup.hash, other.hash)
-	require.Equal(t, setup.address, other.address)
-	saved, err := LoadAtomicSafe(keys[0], keys[1], keys[2], setup.Account().Address, time.Hour, ChainEthereum)
-	require.NoError(t, err)
-	require.Equal(t, setup.initializer, saved.buildInitializer())
-	require.Equal(t, setup.address, saved.address)
+	require.Equal(t, setup.Address, saved.address.Hex())
 
 	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], "not-an-address", time.Hour, ChainEthereum)
 	require.Error(t, err)
 	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], EthereumEmptyAddress, time.Hour, ChainEthereum)
 	require.Error(t, err)
-	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], setup.Account().Address, 2*time.Hour, ChainEthereum)
+	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], setup.Address, 2*time.Hour, ChainEthereum)
 	require.Error(t, err)
-	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], setup.Account().Address, 0, ChainEthereum)
+	_, err = LoadAtomicSafe(keys[0], keys[1], keys[2], setup.Address, 0, ChainEthereum)
 	require.Error(t, err)
-	_, err = LoadAtomicSafe(keys[0], keys[0], keys[2], setup.Account().Address, time.Hour, ChainEthereum)
+	_, err = LoadAtomicSafe(keys[0], keys[0], keys[2], setup.Address, time.Hour, ChainEthereum)
 	require.Error(t, err)
 }
 
-func TestAtomicApprovalFromLegacySDK(t *testing.T) {
+func TestAtomicApprovalSignature(t *testing.T) {
 	// Generated by go-safe-sdk 1353d69fd04f using test scalars 1, 2, 3 and the predicted proxy.
 	keys := atomicOwners(t)
 	for _, tc := range []struct {
@@ -159,11 +141,11 @@ func TestAtomicApprovalFromLegacySDK(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%d/%dh", tc.chain, tc.hours), func(t *testing.T) {
 			lock := time.Duration(tc.hours) * time.Hour
-			setup, err := BuildAtomicSetup(keys[0], keys[1], keys[2], securityTestRequestID, lock, tc.chain)
+			setup, err := BuildGnosisSafe(keys[0], keys[1], keys[2], lock, tc.chain)
 			require.NoError(t, err)
 			sig, err := hex.DecodeString(tc.signature)
 			require.NoError(t, err)
-			require.NoError(t, VerifyAtomicApproval(t.Context(), keys[0], keys[2], securityTestRequestID, setup.Account().Address, lock, tc.chain, sig))
+			require.NoError(t, VerifyAtomicApproval(t.Context(), keys[0], keys[2], securityTestRequestID, setup.Address, lock, tc.chain, sig))
 		})
 	}
 }

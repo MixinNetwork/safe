@@ -2,7 +2,6 @@ package ethereum
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -12,29 +11,22 @@ import (
 	"github.com/MixinNetwork/safe/apps/ethereum/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/gofrs/uuid/v5"
 )
 
 var ErrAtomicSetupMismatch = errors.New("atomic setup mismatch")
 
 // AtomicSafe holds the account state needed for deployment and on-chain checks.
 type AtomicSafe struct {
-	chainID  int64
-	owners   []common.Address
-	observer common.Address
-	hours    uint32
-	address  common.Address
-}
-
-type AtomicSetup struct {
-	*AtomicSafe
+	chainID     int64
+	owners      []common.Address
+	observer    common.Address
+	hours       uint32
+	address     common.Address
 	initializer []byte
-	hash        common.Hash
 }
 
-func atomicOwnerAddresses(holder, signer, observer string) ([]common.Address, error) {
+func newAtomicSafe(holder, signer, observer string, lock time.Duration, chain byte) (*AtomicSafe, error) {
 	owners := make([]common.Address, 0, 3)
 	for _, pub := range []string{holder, signer, observer} {
 		owner, err := ParseEthereumCompressedPublicKey(pub)
@@ -43,18 +35,20 @@ func atomicOwnerAddresses(holder, signer, observer string) ([]common.Address, er
 		}
 		owners = append(owners, *owner)
 	}
-	return owners, nil
-}
-
-func newAtomicSafe(owners []common.Address, lock time.Duration, chain byte) *AtomicSafe {
-	observer := owners[2]
-	slices.SortFunc(owners, common.Address.Cmp)
-	return &AtomicSafe{
+	err := validateAtomicSafeConfig(owners, lock)
+	if err != nil {
+		return nil, err
+	}
+	safe := &AtomicSafe{
 		chainID:  GetEvmChainID(int64(chain)),
 		hours:    uint32(lock / time.Hour),
 		owners:   owners,
-		observer: observer,
+		observer: owners[2],
 	}
+	slices.SortFunc(safe.owners, common.Address.Cmp)
+	safe.initializer = safe.buildInitializer()
+	safe.address = predictSafeAddress(safe.initializer)
+	return safe, nil
 }
 
 func validateAtomicSafeConfig(owners []common.Address, lock time.Duration) error {
@@ -78,20 +72,13 @@ func LoadAtomicSafe(holder, signer, observer, address string, lock time.Duration
 	if !common.IsHexAddress(address) {
 		return nil, fmt.Errorf("invalid safe address %s", address)
 	}
-	owners, err := atomicOwnerAddresses(holder, signer, observer)
+	safe, err := newAtomicSafe(holder, signer, observer, lock, chain)
 	if err != nil {
 		return nil, err
 	}
-	err = validateAtomicSafeConfig(owners, lock)
-	if err != nil {
-		return nil, err
+	if common.HexToAddress(address) != safe.address {
+		return nil, fmt.Errorf("safe address mismatch: got %s, expected %s", address, safe.address)
 	}
-	safe := newAtomicSafe(owners, lock, chain)
-	predicted := predictSafeAddress(safe.buildInitializer())
-	if common.HexToAddress(address) != predicted {
-		return nil, fmt.Errorf("safe address mismatch: got %s, expected %s", address, predicted)
-	}
-	safe.address = predicted
 	return safe, nil
 }
 
@@ -108,35 +95,7 @@ func (s *AtomicSafe) buildInitializer() []byte {
 		common.HexToAddress(EthereumCompatibilityFallbackHandlerAddress), common.Address{}, common.Address{}, big.NewInt(0))
 }
 
-// BuildAtomicSetup predicts the address and records the configuration for a new proposal.
-func BuildAtomicSetup(holder, signer, observer, requestID string, lock time.Duration, chain byte) (*AtomicSetup, error) {
-	owners, err := atomicOwnerAddresses(holder, signer, observer)
-	if err != nil {
-		return nil, err
-	}
-	err = validateAtomicSafeConfig(owners, lock)
-	if err != nil {
-		return nil, err
-	}
-	holderAddress, signerAddress := owners[0], owners[1]
-	setup := &AtomicSetup{AtomicSafe: newAtomicSafe(owners, lock, chain)}
-	setup.initializer = setup.buildInitializer()
-	setup.address = predictSafeAddress(setup.initializer)
-	id := uuid.Must(uuid.FromString(requestID))
-	setup.hash = crypto.Keccak256Hash([]byte("Mixin Safe Atomic Setup"), []byte{SafeVersionAtomic},
-		big.NewInt(setup.chainID).FillBytes(make([]byte, 32)), id.Bytes(), setup.address.Bytes(),
-		holderAddress.Bytes(), signerAddress.Bytes(), setup.observer.Bytes(),
-		crypto.Keccak256(setup.initializer), common.FromHex(EthereumSafeProxyFactoryAddress),
-		common.FromHex(EthereumSafeL2Address), common.FromHex(predeterminedSaltNonce))
-	return setup, nil
-}
-
-func (s *AtomicSetup) Account() *GnosisSafe {
-	return &GnosisSafe{Version: SafeVersionAtomic, Sequence: s.hours, Address: s.address.Hex(), SetupHash: hex.EncodeToString(s.hash[:])}
-}
-
-// VerifyAtomicApproval reconstructs the Guard message signed by the original SDK
-// using the Atomic Safe address. The Guard transaction is never broadcast.
+// The holder signs the Guard message for the predicted address. Setup runs in the factory call.
 func VerifyAtomicApproval(ctx context.Context, holder, observer, requestID, address string, lock time.Duration, chain byte, signature []byte) error {
 	observerAddress, err := ParseEthereumCompressedPublicKey(observer)
 	if err != nil {
@@ -180,7 +139,7 @@ func GetOrDeployAtomicSafe(ctx context.Context, rpc, key, holder, signer, observ
 		}
 		return s.verify(ctx, conn, height)
 	}
-	receipt, err := deploySafeProxy(ctx, conn, factory, key, s.chainID, s.buildInitializer())
+	receipt, err := deploySafeProxy(ctx, conn, factory, key, s.chainID, s.initializer)
 	if err != nil {
 		return err
 	}

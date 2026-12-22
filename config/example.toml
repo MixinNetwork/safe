@@ -110,8 +110,6 @@ spend-private-key = "6004d10dab1c2ee8fb512399eeb9aa8ce2112eee07c20df780fb76d840c
 
 
 [observer]
-# Set true only after upgrading all Keepers. Activation is permanent for Ethereum and Polygon.
-enable-evm-atomic = false
 # the id represents actions and outputs for keeper group
 keeper-app-id = "ac495e24-72a5-3c53-aa33-8f90cf007b9d"
 store-dir = "/tmp/safe/observer"
