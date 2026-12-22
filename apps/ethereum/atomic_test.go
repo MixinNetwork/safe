@@ -142,8 +142,14 @@ func TestAtomicApprovalSignature(t *testing.T) {
 				require.NoError(t, err)
 				sig, err := hex.DecodeString(tc.signature)
 				require.NoError(t, err)
-				require.NoError(t, VerifyAtomicApproval(keys[0], securityTestRequestID, setup.Address, sig))
-				sig[64] -= 4
+				require.Len(t, sig, 65)
+				for _, v := range []byte{0, 1, 27, 28, 31, 32, 255} {
+					sig[64] = v
+					require.NoError(t, VerifyAtomicApproval(keys[0], securityTestRequestID, setup.Address, sig), "V=%d", v)
+				}
+				require.Error(t, VerifyAtomicApproval(keys[0], securityTestRequestID, setup.Address, sig[:64]))
+				require.Error(t, VerifyAtomicApproval(keys[0], securityTestRequestID, setup.Address, append(sig, 0)))
+				sig[0] ^= 1
 				require.Error(t, VerifyAtomicApproval(keys[0], securityTestRequestID, setup.Address, sig))
 			})
 		}

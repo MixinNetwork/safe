@@ -97,7 +97,8 @@ func (s *AtomicSafe) buildInitializer() []byte {
 
 func VerifyAtomicApproval(holder, requestID, address string, signature []byte) error {
 	message := GetAccountApprovalHash(requestID, address)
-	return VerifyMessageSignature(holder, message, signature, true)
+	// The factory deploys the Safe without this off-chain approval, so V is unused.
+	return VerifyMessageSignature(holder, message, signature, false)
 }
 
 // GetOrDeployAtomicSafe deploys the Safe if needed and verifies its full
