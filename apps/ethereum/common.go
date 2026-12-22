@@ -127,6 +127,12 @@ func BuildChainAssetId(base, asset string) string {
 	return id.String()
 }
 
+// GetAccountApprovalHash preserves the proposal address casing. The result is
+// the 32-byte message signed with the Ethereum signed message prefix.
+func GetAccountApprovalHash(requestID, address string) []byte {
+	return crypto.Keccak256([]byte("APPROVE:" + requestID + ":" + address))
+}
+
 func HashMessageForSignature(msg string) []byte {
 	b, err := hex.DecodeString(msg)
 	if err != nil {

@@ -153,7 +153,7 @@ func (node *Node) httpApproveSafeAccount(ctx context.Context, addr, signature st
 		if !sp.IsValidEthereumProposal() {
 			return fmt.Errorf("invalid EVM account proposal")
 		}
-		err = ethereum.VerifyAtomicApproval(ctx, sp.Holder, sp.Observer, sp.RequestId, sp.Address, sp.Timelock, sp.Chain, sig)
+		err = ethereum.VerifyAtomicApproval(sp.Holder, sp.RequestId, sp.Address, sig)
 		if err != nil {
 			return err
 		}

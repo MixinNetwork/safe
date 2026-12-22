@@ -95,19 +95,9 @@ func (s *AtomicSafe) buildInitializer() []byte {
 		common.HexToAddress(EthereumCompatibilityFallbackHandlerAddress), common.Address{}, common.Address{}, big.NewInt(0))
 }
 
-// The holder signs the Guard message for the predicted address. Setup runs in the factory call.
-func VerifyAtomicApproval(ctx context.Context, holder, observer, requestID, address string, lock time.Duration, chain byte, signature []byte) error {
-	observerAddress, err := ParseEthereumCompressedPublicKey(observer)
-	if err != nil {
-		return err
-	}
-	chainID := GetEvmChainID(int64(chain))
-	hours := big.NewInt(int64(lock / time.Hour))
-	guard, err := CreateEnableGuardTransaction(ctx, chainID, requestID, address, observerAddress.Hex(), hours)
-	if err != nil {
-		return err
-	}
-	return VerifyMessageSignature(holder, guard.Message, signature, true)
+func VerifyAtomicApproval(holder, requestID, address string, signature []byte) error {
+	message := GetAccountApprovalHash(requestID, address)
+	return VerifyMessageSignature(holder, message, signature, true)
 }
 
 // GetOrDeployAtomicSafe deploys the Safe if needed and verifies its full

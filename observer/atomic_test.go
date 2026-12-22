@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
-	"math/big"
 	"testing"
 	"time"
 
@@ -34,15 +33,12 @@ func testAtomicObserverKeys(t *testing.T) ([]string, []string) {
 	return privs, pubs
 }
 
-func testSignAtomicGuard(t *testing.T, privHex string, chain byte, requestID, address, observerPub string, lock time.Duration) []byte {
+func testSignAtomicApproval(t *testing.T, privHex, requestID, address string) []byte {
 	t.Helper()
-	observerAddr, err := ethereum.ParseEthereumCompressedPublicKey(observerPub)
-	require.NoError(t, err)
-	guard, err := ethereum.CreateEnableGuardTransaction(t.Context(), ethereum.GetEvmChainID(int64(chain)), requestID, address, observerAddr.Hex(), big.NewInt(int64(lock/time.Hour)))
-	require.NoError(t, err)
 	priv, err := ecrypto.HexToECDSA(privHex)
 	require.NoError(t, err)
-	hash := ethereum.HashMessageForSignature(hex.EncodeToString(guard.Message))
+	message := ethereum.GetAccountApprovalHash(requestID, address)
+	hash := ethereum.HashMessageForSignature(hex.EncodeToString(message))
 	sig, err := ecrypto.Sign(hash, priv)
 	require.NoError(t, err)
 	return ethereum.ProcessSignature(sig)
@@ -253,14 +249,14 @@ func TestObserverHTTPApproveAtomicAccount(t *testing.T) {
 	require.NoError(t, obsStore.WriteAccountProposalIfNotExists(ctx, addr, now))
 
 	// Signature from wrong key is rejected.
-	badSig := testSignAtomicGuard(t, privs[1], common.SafeChainPolygon, requestID, addr, pubs[2], 24*time.Hour)
+	badSig := testSignAtomicApproval(t, privs[1], requestID, addr)
 	require.Error(t, node.httpApproveSafeAccount(ctx, addr, hex.EncodeToString(badSig)))
 	acc, err := obsStore.ReadAccount(ctx, addr)
 	require.NoError(t, err)
 	require.False(t, acc.Signature.Valid)
 
 	// Valid holder signature is accepted and stored.
-	goodSig := testSignAtomicGuard(t, privs[0], common.SafeChainPolygon, requestID, addr, pubs[2], 24*time.Hour)
+	goodSig := testSignAtomicApproval(t, privs[0], requestID, addr)
 	goodHex := hex.EncodeToString(goodSig)
 	require.NoError(t, node.httpApproveSafeAccount(ctx, addr, goodHex))
 	acc, err = obsStore.ReadAccount(ctx, addr)
