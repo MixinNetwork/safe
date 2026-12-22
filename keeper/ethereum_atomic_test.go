@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
 	"math/big"
 	"os"
 	"strings"
@@ -123,14 +122,21 @@ func testEthereumAtomicProposeAccount(ctx context.Context, require *require.Asse
 	return sp
 }
 
-func testEthereumAtomicApprovalExtra(require *require.Assertions, sp *store.SafeProposal, key string) []byte {
-	message := fmt.Sprintf("APPROVE:%s:%s", sp.RequestId, sp.Address)
-	signature := testEthereumSignMessage(require, key, []byte(message))
-	return append(uuid.Must(uuid.FromString(sp.RequestId)).Bytes(), signature...)
+func testEthereumAtomicApprovalExtra(ctx context.Context, require *require.Assertions, sp *store.SafeProposal) (*ethereum.SafeTransaction, []byte) {
+	// The SDK still signs the Guard message, but Keeper needs no MPC round for setup.
+	observer, err := ethereum.ParseEthereumCompressedPublicKey(sp.Observer)
+	require.NoError(err)
+	hours := big.NewInt(int64(sp.Timelock / time.Hour))
+	guard, err := ethereum.CreateEnableGuardTransaction(ctx, 137, sp.RequestId, sp.Address, observer.Hex(), hours)
+	require.NoError(err)
+	signature := testEthereumSignMessage(require, testEthereumAtomicKeyHolder, guard.Message)
+	return guard, append(uuid.Must(uuid.FromString(sp.RequestId)).Bytes(), signature...)
 }
 
 func testEthereumAtomicApproveAccount(ctx context.Context, require *require.Assertions, node *Node, sp *store.SafeProposal) *store.Safe {
-	extra := testEthereumAtomicApprovalExtra(require, sp, testEthereumAtomicKeyHolder)
+	guard, extra := testEthereumAtomicApprovalExtra(ctx, require, sp)
+	err := ethereum.VerifyAtomicApproval(ctx, sp.Holder, sp.Observer, sp.RequestId, sp.Address, sp.Timelock, sp.Chain, extra[16:])
+	require.NoError(err)
 	id := uuid.Must(uuid.NewV4()).String()
 	out := testBuildObserverRequest(ctx, node, id, sp.Holder, common.ActionEthereumSafeApproveAccount, extra, common.CurveSecp256k1ECDSAPolygon)
 	testStep(ctx, require, node, out)
@@ -152,12 +158,6 @@ func testEthereumAtomicApproveAccount(ctx context.Context, require *require.Asse
 	require.Zero(safe.Nonce)
 	b := testReadObserverResponse(ctx, require, node, id, common.ActionEthereumSafeApproveAccount)
 	require.Equal(safe.Extra, b)
-	// Approval must not enqueue an MPC signature for the old Guard transaction.
-	observer, err := ethereum.ParseEthereumCompressedPublicKey(sp.Observer)
-	require.NoError(err)
-	hours := big.NewInt(int64(sp.Timelock / time.Hour))
-	guard, err := ethereum.CreateEnableGuardTransaction(ctx, 137, sp.RequestId, sp.Address, observer.Hex(), hours)
-	require.NoError(err)
 	requests, err := node.store.ListAllSignaturesForTransaction(ctx, guard.RequestHash, common.RequestStateInitial)
 	require.NoError(err)
 	require.Empty(requests)
@@ -284,15 +284,34 @@ func TestAtomicSafeProposal(t *testing.T) {
 	require.True(t, sp.IsValidEthereumProposal())
 	require.EqualValues(t, 24, account.Sequence)
 	require.Equal(t, sp.Address, account.Address)
-	extra := testEthereumAtomicApprovalExtra(require.New(t), sp, testEthereumAtomicKeyHolder)
+	guard, extra := testEthereumAtomicApprovalExtra(ctx, require.New(t), sp)
 	require.Len(t, extra, 16+65)
 	require.Equal(t, req.Id, uuid.FromBytesOrNil(extra[:16]).String())
+	verify := func(p *store.SafeProposal, signature []byte) error {
+		return ethereum.VerifyAtomicApproval(ctx, p.Holder, p.Observer, p.RequestId, p.Address, p.Timelock, p.Chain, signature)
+	}
 	sig := extra[16:]
-	require.NoError(t, ethereum.VerifyAtomicApproval(sp.Holder, sp.RequestId, sp.Address, sig))
-	require.Error(t, ethereum.VerifyAtomicApproval(signer, sp.RequestId, sp.Address, sig))
-	require.Error(t, ethereum.VerifyAtomicApproval(sp.Holder, sp.RequestId, sp.Address, sig[:64]))
-	require.Error(t, ethereum.VerifyAtomicApproval(sp.Holder, "b568a84b-1f67-4e14-b76f-a4b28f3bb271", sp.Address, sig))
-	require.Error(t, ethereum.VerifyAtomicApproval(sp.Holder, sp.RequestId, ethereum.EthereumEmptyAddress, sig))
+	require.NoError(t, verify(sp, sig))
+	wrongSig := testEthereumSignMessage(require.New(t), testEthereumKeyDummyHolder, guard.Message)
+	require.Error(t, verify(sp, wrongSig))
+	require.Error(t, verify(sp, sig[:64]))
+	// The SDK signs the Guard message. Only its inputs are needed from the proposal.
+	approval := &store.SafeProposal{
+		Holder: sp.Holder, Observer: sp.Observer, Chain: sp.Chain, Address: sp.Address,
+		Timelock: sp.Timelock, RequestId: "b568a84b-1f67-4e14-b76f-a4b28f3bb271",
+	}
+	require.NoError(t, verify(approval, sig))
+	for _, change := range []func(*store.SafeProposal){
+		func(p *store.SafeProposal) { p.Timelock += time.Hour },
+		func(p *store.SafeProposal) { p.Holder = signer },
+		func(p *store.SafeProposal) { p.Observer = signer },
+		func(p *store.SafeProposal) { p.Chain = common.SafeChainEthereum },
+		func(p *store.SafeProposal) { p.Address = ethereum.EthereumEmptyAddress },
+	} {
+		altered := *sp
+		change(&altered)
+		require.Error(t, verify(&altered, sig))
+	}
 }
 
 func TestEthereumProposalEncoding(t *testing.T) {
@@ -445,10 +464,11 @@ func TestApproveAtomicSafeOffline(t *testing.T) {
 	require.Equal(signerPub, sp.Signer)
 	require.Equal(observerPub, sp.Observer)
 
-	validExtra := testEthereumAtomicApprovalExtra(require, sp, testEthereumAtomicKeyHolder)
+	guard, validExtra := testEthereumAtomicApprovalExtra(ctx, require, sp)
 
 	// Invalid signature fails without creating a safe.
-	badExtra := testEthereumAtomicApprovalExtra(require, sp, testEthereumKeyDummyHolder)
+	badSig := testEthereumSignMessage(require, testEthereumKeyDummyHolder, guard.Message)
+	badExtra := append(uuid.Must(uuid.FromString(sp.RequestId)).Bytes(), badSig...)
 	badID := uuid.Must(uuid.NewV4()).String()
 	badOut := testBuildObserverRequest(ctx, node, badID, sp.Holder, common.ActionEthereumSafeApproveAccount, badExtra, common.CurveSecp256k1ECDSAPolygon)
 	testStep(ctx, require, node, badOut)

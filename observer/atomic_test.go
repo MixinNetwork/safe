@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"math/big"
 	"testing"
 	"time"
 
@@ -12,7 +13,6 @@ import (
 	"github.com/MixinNetwork/safe/common"
 	keeperstore "github.com/MixinNetwork/safe/keeper/store"
 	"github.com/MixinNetwork/safe/mtg"
-	"github.com/ethereum/go-ethereum/accounts"
 	ecrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/fox-one/mixin-sdk-go/v3"
 	"github.com/gofrs/uuid/v5"
@@ -34,41 +34,18 @@ func testAtomicObserverKeys(t *testing.T) ([]string, []string) {
 	return privs, pubs
 }
 
-func testSignAtomicApproval(t *testing.T, privHex, requestID, address string) string {
+func testSignAtomicGuard(t *testing.T, privHex string, chain byte, requestID, address, observerPub string, lock time.Duration) []byte {
 	t.Helper()
+	observerAddr, err := ethereum.ParseEthereumCompressedPublicKey(observerPub)
+	require.NoError(t, err)
+	guard, err := ethereum.CreateEnableGuardTransaction(t.Context(), ethereum.GetEvmChainID(int64(chain)), requestID, address, observerAddr.Hex(), big.NewInt(int64(lock/time.Hour)))
+	require.NoError(t, err)
 	priv, err := ecrypto.HexToECDSA(privHex)
 	require.NoError(t, err)
-	message := fmt.Sprintf("APPROVE:%s:%s", requestID, address)
-	sig, err := ecrypto.Sign(accounts.TextHash([]byte(message)), priv)
+	hash := ethereum.HashMessageForSignature(hex.EncodeToString(guard.Message))
+	sig, err := ecrypto.Sign(hash, priv)
 	require.NoError(t, err)
-	sig[64] += 27
-	return hex.EncodeToString(sig)
-}
-
-func TestObserverVerifyEthereumAccountApproval(t *testing.T) {
-	privs, pubs := testAtomicObserverKeys(t)
-	gs, err := ethereum.BuildGnosisSafe(pubs[0], pubs[1], pubs[2], 24*time.Hour, common.SafeChainEthereum)
-	require.NoError(t, err)
-	sp := &keeperstore.SafeProposal{
-		RequestId: uuid.Must(uuid.NewV4()).String(), Holder: pubs[0], Address: gs.Address,
-		Timelock: 24 * time.Hour, Extra: gs.Marshal(),
-	}
-	signature := testSignAtomicApproval(t, privs[0], sp.RequestId, sp.Address)
-	sig, err := verifyEthereumAccountApproval(sp, signature)
-	require.NoError(t, err)
-	require.Equal(t, signature, hex.EncodeToString(sig))
-	for _, invalid := range []string{
-		"invalid hex",
-		testSignAtomicApproval(t, privs[1], sp.RequestId, sp.Address),
-		testSignAtomicApproval(t, privs[0], uuid.Must(uuid.NewV4()).String(), sp.Address),
-		testSignAtomicApproval(t, privs[0], sp.RequestId, ethereum.EthereumEmptyAddress),
-	} {
-		_, err = verifyEthereumAccountApproval(sp, invalid)
-		require.Error(t, err)
-	}
-	sp.Extra = testLegacyAccountExtra()
-	_, err = verifyEthereumAccountApproval(sp, signature)
-	require.Error(t, err)
+	return ethereum.ProcessSignature(sig)
 }
 
 func testAtomicObserverNode(t *testing.T) (*Node, *SQLite3Store, *keeperstore.SQLite3Store) {
@@ -276,19 +253,20 @@ func TestObserverHTTPApproveAtomicAccount(t *testing.T) {
 	require.NoError(t, obsStore.WriteAccountProposalIfNotExists(ctx, addr, now))
 
 	// Signature from wrong key is rejected.
-	badSig := testSignAtomicApproval(t, privs[1], requestID, addr)
-	require.Error(t, node.httpApproveSafeAccount(ctx, addr, badSig))
+	badSig := testSignAtomicGuard(t, privs[1], common.SafeChainPolygon, requestID, addr, pubs[2], 24*time.Hour)
+	require.Error(t, node.httpApproveSafeAccount(ctx, addr, hex.EncodeToString(badSig)))
 	acc, err := obsStore.ReadAccount(ctx, addr)
 	require.NoError(t, err)
 	require.False(t, acc.Signature.Valid)
 
 	// Valid holder signature is accepted and stored.
-	goodSig := testSignAtomicApproval(t, privs[0], requestID, addr)
-	require.NoError(t, node.httpApproveSafeAccount(ctx, addr, goodSig))
+	goodSig := testSignAtomicGuard(t, privs[0], common.SafeChainPolygon, requestID, addr, pubs[2], 24*time.Hour)
+	goodHex := hex.EncodeToString(goodSig)
+	require.NoError(t, node.httpApproveSafeAccount(ctx, addr, goodHex))
 	acc, err = obsStore.ReadAccount(ctx, addr)
 	require.NoError(t, err)
 	require.True(t, acc.Signature.Valid)
-	require.Equal(t, goodSig, acc.Signature.String)
+	require.Equal(t, goodHex, acc.Signature.String)
 }
 
 func TestObserverDeployAtomicSafeAndPendingDepositGuard(t *testing.T) {

@@ -603,7 +603,7 @@ func (node *Node) processEthereumSafeApproveAccount(ctx context.Context, req *co
 	} else if sp.Chain != chain || !sp.IsValidEthereumProposal() {
 		return node.failRequest(ctx, req, "")
 	}
-	err = ethereum.VerifyAtomicApproval(sp.Holder, sp.RequestId, sp.Address, extra[16:])
+	err = ethereum.VerifyAtomicApproval(ctx, sp.Holder, sp.Observer, sp.RequestId, sp.Address, sp.Timelock, sp.Chain, extra[16:])
 	if err != nil {
 		return node.failRequest(ctx, req, "")
 	}
