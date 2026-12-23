@@ -42,11 +42,16 @@ func TestVerifyPolygonDepositRequiresFinalization(t *testing.T) {
 			node, closeNode := coverageKeeperNode(t)
 			t.Cleanup(closeNode)
 			if sender.safe {
-				require.NoError(t, node.store.WriteUnfinishedSafe(t.Context(), &store.Safe{
+				ctx := t.Context()
+				approveOut := coverageKeeperOutput(node, uuid.Must(uuid.NewV4()).String(), common.ActionEthereumSafeApproveAccount, common.CurveSecp256k1ECDSAPolygon, []byte{1}, coverageKeeperPublicKey)
+				approveReq, err := node.parseRequest(approveOut)
+				require.NoError(t, err)
+				require.NoError(t, node.store.WriteRequestIfNotExist(ctx, approveReq))
+				require.NoError(t, node.store.WriteSafeWithRequest(ctx, &store.Safe{
 					Holder: coverageKeeperPublicKey, Address: sender.address,
-					Chain: common.SafeChainPolygon, State: common.RequestStatePending,
-					RequestId: uuid.Must(uuid.NewV4()).String(), Extra: []byte{},
-				}))
+					Chain: common.SafeChainPolygon, State: common.RequestStateDone,
+					RequestId: approveReq.Id, Extra: []byte{},
+				}, nil, approveReq))
 			}
 
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -21,7 +21,7 @@ func TestSafeTokenMigrationValidation(t *testing.T) {
 		name          string
 		chain         byte
 		missingSafe   bool
-		pendingSafe   bool
+		closedSafe    bool
 		nonPolygon    bool
 		undeployed    bool
 		invalidExtra  bool
@@ -38,7 +38,7 @@ func TestSafeTokenMigrationValidation(t *testing.T) {
 		{name: "missing receiver", invalidExtra: true},
 		{name: "wrong receiver", wrongReceiver: true},
 		{name: "missing safe", missingSafe: true},
-		{name: "pending safe", pendingSafe: true},
+		{name: "closed safe", closedSafe: true},
 		{name: "foreign bitcoin asset", chain: common.SafeChainBitcoin, foreignAsset: true},
 		{name: "foreign ethereum asset", chain: common.SafeChainEthereum, foreignAsset: true},
 	} {
@@ -113,10 +113,7 @@ func TestSafeTokenMigrationValidation(t *testing.T) {
 			if test.foreignAsset || test.tokenBalance {
 				safe.SafeAssetId = uuid.Must(uuid.NewV4()).String()
 			}
-			if test.pendingSafe {
-				safe.State = common.RequestStatePending
-				require.NoError(t, node.store.WriteUnfinishedSafe(ctx, safe))
-			} else if !test.missingSafe {
+			if !test.missingSafe {
 				// Account creation has its own request; the migration must remain initial.
 				setup := *req
 				setup.Id = uuid.Must(uuid.NewV4()).String()
@@ -127,6 +124,28 @@ func TestSafeTokenMigrationValidation(t *testing.T) {
 				require.NoError(t, node.store.WriteRequestIfNotExist(ctx, &setup))
 				safe.RequestId = setup.Id
 				require.NoError(t, node.store.WriteSafeWithRequest(ctx, safe, nil, &setup))
+				if test.closedSafe {
+					closeReq := *req
+					closeReq.Id = uuid.Must(uuid.NewV4()).String()
+					closeReq.MixinHash = crypto.Sha256Hash([]byte(closeReq.Id))
+					closeOutput := *out
+					closeOutput.OutputId = uuid.Must(uuid.NewV4()).String()
+					closeReq.Output = &closeOutput
+					require.NoError(t, node.store.WriteRequestIfNotExist(ctx, &closeReq))
+					closeTx := &store.Transaction{
+						TransactionHash: crypto.Sha256Hash([]byte(closeReq.Id)).String(),
+						RawTransaction:  "00",
+						Holder:          safe.Holder,
+						Chain:           safe.Chain,
+						AssetId:         safe.SafeAssetId,
+						State:           common.RequestStateDone,
+						RequestId:       closeReq.Id,
+						CreatedAt:       req.CreatedAt,
+						UpdatedAt:       req.CreatedAt,
+					}
+					require.NoError(t, node.store.CloseAccountByTransactionWithRequest(ctx, closeTx, nil, common.RequestStateDone, nil, &closeReq))
+					safe.State = common.RequestStateFailed
+				}
 			}
 			if test.tokenBalance {
 				balance, err := node.store.ReadEthereumBalance(ctx, safe.Address, underlying.String(), assetID)

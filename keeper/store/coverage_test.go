@@ -186,30 +186,13 @@ func TestCoverageSafesBitcoinAndEthereumDeposits(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, readProposal)
 
-	pendingSafe := coverageSafe("pending-holder", "pending-address", common.SafeChainEthereum, common.RequestStatePending)
-	require.NoError(t, s.WriteUnfinishedSafe(ctx, pendingSafe))
-	require.NoError(t, s.WriteUnfinishedSafe(ctx, pendingSafe))
-	require.Panics(t, func() {
-		invalid := *pendingSafe
-		invalid.Holder = "invalid-state-holder"
-		invalid.Address = "invalid-state-address"
-		invalid.State = common.RequestStateInitial
-		s.WriteUnfinishedSafe(ctx, &invalid)
-	})
-	readSafe, err := s.ReadSafe(ctx, pendingSafe.Holder)
-	require.NoError(t, err)
-	require.Equal(t, pendingSafe.Address, readSafe.Address)
-	pendingSafes, err := s.ListSafesWithState(ctx, common.RequestStatePending)
-	require.NoError(t, err)
-	require.Len(t, pendingSafes, 1)
-
 	approveReq := coverageRequest(common.ActionEthereumSafeApproveAccount)
 	approved := coverageSafe(approveReq.Holder, "atomic-address", common.SafeChainEthereum, common.RequestStateDone)
 	approved.RequestId = approveReq.Id
 	approved.Nonce = 0
 	require.NoError(t, s.WriteRequestIfNotExist(ctx, approveReq))
 	require.NoError(t, s.WriteSafeWithRequest(ctx, approved, nil, approveReq))
-	readSafe, err = s.ReadSafe(ctx, approved.Holder)
+	readSafe, err := s.ReadSafe(ctx, approved.Holder)
 	require.NoError(t, err)
 	require.Equal(t, uint8(common.RequestStateDone), readSafe.State)
 	require.Zero(t, readSafe.Nonce)

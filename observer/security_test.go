@@ -189,6 +189,23 @@ func TestObserverEthereumRecoveryBroadcastRevalidatesApprovedMixedSweep(t *testi
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, keeperStore.Close()) })
 	now := time.Now().UTC()
+	approveRequestID := uuid.Must(uuid.NewV4()).String()
+	approveRequest := &common.Request{
+		Id:        approveRequestID,
+		MixinHash: mixincrypto.Sha256Hash([]byte(approveRequestID)),
+		AssetId:   "native-asset",
+		Amount:    decimal.NewFromInt(1),
+		Role:      common.RequestRoleObserver,
+		Action:    common.ActionEthereumSafeApproveAccount,
+		Curve:     common.CurveSecp256k1ECDSAEthereum,
+		Holder:    holder,
+		State:     common.RequestStateInitial,
+		CreatedAt: now,
+		Output: &mtg.Action{UnifiedOutput: mtg.UnifiedOutput{
+			OutputId: uuid.Must(uuid.NewV4()).String(),
+		}},
+	}
+	require.NoError(t, keeperStore.WriteRequestIfNotExist(t.Context(), approveRequest))
 	safe := &keeperstore.Safe{
 		Holder:      holder,
 		Chain:       common.SafeChainEthereum,
@@ -199,14 +216,14 @@ func TestObserverEthereumRecoveryBroadcastRevalidatesApprovedMixedSweep(t *testi
 		Extra:       []byte{0},
 		Receivers:   []string{"receiver-id"},
 		Threshold:   1,
-		RequestId:   uuid.Must(uuid.NewV4()).String(),
+		RequestId:   approveRequestID,
 		Nonce:       nonce,
-		State:       common.RequestStatePending,
+		State:       common.RequestStateDone,
 		SafeAssetId: "safe-native-asset",
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	require.NoError(t, keeperStore.WriteUnfinishedSafe(t.Context(), safe))
+	require.NoError(t, keeperStore.WriteSafeWithRequest(t.Context(), safe, nil, approveRequest))
 
 	request := &common.Request{
 		Id:        requestID,

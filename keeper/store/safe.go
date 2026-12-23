@@ -135,31 +135,6 @@ func (s *SQLite3Store) WriteSafeProposalWithRequest(ctx context.Context, sp *Saf
 	return tx.Commit()
 }
 
-func (s *SQLite3Store) WriteUnfinishedSafe(ctx context.Context, safe *Safe) error {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer common.Rollback(tx)
-
-	if safe.State != common.RequestStatePending {
-		panic(safe.State)
-	}
-	existed, err := s.checkExistence(ctx, tx, "SELECT address FROM safes WHERE address=? AND state=?", safe.Address, common.RequestStatePending)
-	if err != nil || existed {
-		return err
-	}
-
-	err = s.execOne(ctx, tx, buildInsertionSQL("safes", safeCols), safe.values()...)
-	if err != nil {
-		return fmt.Errorf("INSERT safes %v", err)
-	}
-	return tx.Commit()
-}
-
 func (s *SQLite3Store) WriteSafeWithRequest(ctx context.Context, safe *Safe, txs []*mtg.Transaction, req *common.Request) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()

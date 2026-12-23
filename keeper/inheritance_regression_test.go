@@ -85,10 +85,16 @@ func TestInheritanceRemovalRejectsAnotherSafe(t *testing.T) {
 		(lock_id,request_id,hash,holder,address,chain,duration,state,created_at,updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?)`, lockID.String(), uuid.Must(uuid.NewV4()).String(), "commitment", "victim", "victim-address", common.SafeChainBitcoin, int64(400*24*time.Hour), common.RequestStateDone, now, now)
 	require.NoError(t, err)
+	approveID := uuid.Must(uuid.NewV4()).String()
+	approveReq := &common.Request{Id: approveID, MixinHash: crypto.Sha256Hash([]byte(approveID)), AssetId: uuid.Must(uuid.NewV4()).String(),
+		Amount: decimal.NewFromInt(1), Role: common.RequestRoleObserver, Action: common.ActionBitcoinSafeApproveAccount,
+		Curve: common.CurveSecp256k1ECDSABitcoin, Holder: "attacker", State: common.RequestStateInitial,
+		CreatedAt: now, Output: &mtg.Action{UnifiedOutput: mtg.UnifiedOutput{OutputId: uuid.Must(uuid.NewV4()).String()}}}
+	require.NoError(t, s.WriteRequestIfNotExist(ctx, approveReq))
 	safe := &store.Safe{Holder: "attacker", Address: "attacker-address", Chain: common.SafeChainBitcoin,
 		Signer: "signer", Observer: "observer", Receivers: []string{"receiver"}, Threshold: 1,
-		State: common.RequestStatePending, Extra: []byte{}, CreatedAt: now, UpdatedAt: now}
-	require.NoError(t, s.WriteUnfinishedSafe(ctx, safe))
+		RequestId: approveReq.Id, State: common.RequestStateDone, Extra: []byte{}, CreatedAt: now, UpdatedAt: now}
+	require.NoError(t, s.WriteSafeWithRequest(ctx, safe, nil, approveReq))
 	id := uuid.Must(uuid.NewV4()).String()
 	extra := append(lockID.Bytes(), uuid.Must(uuid.NewV4()).Bytes()...)
 	req := &common.Request{Id: id, MixinHash: crypto.Sha256Hash([]byte(id)), AssetId: uuid.Must(uuid.NewV4()).String(),
