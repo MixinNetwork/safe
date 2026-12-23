@@ -74,86 +74,119 @@ func TestEthereumRejectsMVMRequests(t *testing.T) {
 	require.Equal(t, uint8(common.RequestStateFailed), stored.State)
 }
 
-func TestEthereumRejectsDuplicateHolderProposal(t *testing.T) {
+func TestAllChainsRejectDuplicateHolderProposal(t *testing.T) {
 	ctx := common.EnableTestEnvironment(t.Context())
-	node := testOfflineKeeperNode(t)
 	now := time.Now().UTC()
 
-	priceAsset := uuid.Must(uuid.NewV4()).String()
-	priceAmount := decimal.RequireFromString("1")
-	paramsID := uuid.Must(uuid.NewV4()).String()
-	paramsReq := &common.Request{
-		Id:        paramsID,
-		MixinHash: crypto.Sha256Hash([]byte(paramsID)),
-		AssetId:   node.conf.ObserverAssetId,
-		Amount:    decimal.NewFromInt(1),
-		Role:      common.RequestRoleObserver,
-		Action:    common.ActionObserverSetOperationParams,
-		Curve:     common.CurveSecp256k1ECDSAPolygon,
-		Holder:    coverageKeeperPublicKey,
-		State:     common.RequestStateInitial,
-		CreatedAt: now.Add(-time.Minute),
-		Output:    &mtg.Action{UnifiedOutput: mtg.UnifiedOutput{OutputId: uuid.Must(uuid.NewV4()).String()}},
+	type chainCase struct {
+		name   string
+		chain  byte
+		curve  byte
+		action byte
 	}
-	require.NoError(t, node.store.WriteRequestIfNotExist(ctx, paramsReq))
-	require.NoError(t, node.store.WriteOperationParamsFromRequest(ctx, &store.OperationParams{
-		RequestId:            paramsID,
-		Chain:                common.SafeChainPolygon,
-		OperationPriceAsset:  priceAsset,
-		OperationPriceAmount: priceAmount,
-		TransactionMinimum:   decimal.RequireFromString("0.0001"),
-		CreatedAt:            paramsReq.CreatedAt,
-	}, paramsReq))
-
-	firstID := uuid.Must(uuid.NewV4()).String()
-	firstReq := &common.Request{
-		Id:        firstID,
-		MixinHash: crypto.Sha256Hash([]byte(firstID)),
-		AssetId:   priceAsset,
-		Amount:    priceAmount,
-		Role:      common.RequestRoleHolder,
-		Action:    common.ActionEthereumSafeProposeAccount,
-		Curve:     common.CurveSecp256k1ECDSAPolygon,
-		Holder:    coverageKeeperPublicKey,
-		State:     common.RequestStateInitial,
-		CreatedAt: now,
-		Output:    &mtg.Action{UnifiedOutput: mtg.UnifiedOutput{OutputId: uuid.Must(uuid.NewV4()).String()}},
+	chains := []chainCase{
+		{name: "bitcoin", chain: common.SafeChainBitcoin, curve: common.CurveSecp256k1ECDSABitcoin, action: common.ActionBitcoinSafeProposeAccount},
+		{name: "litecoin", chain: common.SafeChainLitecoin, curve: common.CurveSecp256k1ECDSALitecoin, action: common.ActionBitcoinSafeProposeAccount},
+		{name: "ethereum", chain: common.SafeChainEthereum, curve: common.CurveSecp256k1ECDSAEthereum, action: common.ActionEthereumSafeProposeAccount},
+		{name: "polygon", chain: common.SafeChainPolygon, curve: common.CurveSecp256k1ECDSAPolygon, action: common.ActionEthereumSafeProposeAccount},
 	}
-	require.NoError(t, node.store.WriteRequestIfNotExist(ctx, firstReq))
-	require.NoError(t, node.store.WriteSafeProposalWithRequest(ctx, &store.SafeProposal{
-		RequestId: firstID,
-		Chain:     common.SafeChainPolygon,
-		Holder:    coverageKeeperPublicKey,
-		Signer:    "existing-signer",
-		Observer:  "existing-observer",
-		Timelock:  24 * time.Hour,
-		Path:      "00000000",
-		Address:   "0x1111111111111111111111111111111111111111",
-		Extra:     []byte("existing"),
-		Receivers: []string{uuid.Must(uuid.NewV4()).String()},
-		Threshold: 1,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}, nil, firstReq))
 
-	receiver := uuid.Must(uuid.NewV4())
-	extra := append([]byte{0, 24, 1, 1}, receiver.Bytes()...)
-	dupID := uuid.Must(uuid.NewV4()).String()
-	dupOut := coverageKeeperOutput(node, dupID, common.ActionEthereumSafeProposeAccount, common.CurveSecp256k1ECDSAPolygon, extra, "holder")
-	dupOut.AssetId = priceAsset
-	dupOut.Amount = priceAmount
-	dupReq, err := node.parseRequest(dupOut)
-	require.NoError(t, err)
-	require.NoError(t, node.store.WriteRequestIfNotExist(ctx, dupReq))
+	for _, existing := range chains {
+		t.Run("existing-"+existing.name, func(t *testing.T) {
+			node := testOfflineKeeperNode(t)
+			priceAsset := uuid.Must(uuid.NewV4()).String()
+			priceAmount := decimal.RequireFromString("1")
 
-	txs, asset := node.processEthereumSafeProposeAccount(ctx, dupReq)
-	require.Empty(t, txs)
-	require.Empty(t, asset)
+			for _, c := range chains {
+				paramsID := uuid.Must(uuid.NewV4()).String()
+				paramsReq := &common.Request{
+					Id:        paramsID,
+					MixinHash: crypto.Sha256Hash([]byte(paramsID)),
+					AssetId:   node.conf.ObserverAssetId,
+					Amount:    decimal.NewFromInt(1),
+					Role:      common.RequestRoleObserver,
+					Action:    common.ActionObserverSetOperationParams,
+					Curve:     c.curve,
+					Holder:    coverageKeeperPublicKey,
+					State:     common.RequestStateInitial,
+					CreatedAt: now.Add(-time.Minute),
+					Output:    &mtg.Action{UnifiedOutput: mtg.UnifiedOutput{OutputId: uuid.Must(uuid.NewV4()).String()}},
+				}
+				require.NoError(t, node.store.WriteRequestIfNotExist(ctx, paramsReq))
+				require.NoError(t, node.store.WriteOperationParamsFromRequest(ctx, &store.OperationParams{
+					RequestId:            paramsID,
+					Chain:                c.chain,
+					OperationPriceAsset:  priceAsset,
+					OperationPriceAmount: priceAmount,
+					TransactionMinimum:   decimal.RequireFromString("0.0001"),
+					CreatedAt:            paramsReq.CreatedAt,
+				}, paramsReq))
+			}
 
-	stored, err := node.store.ReadRequest(ctx, dupID)
-	require.NoError(t, err)
-	require.Equal(t, uint8(common.RequestStateFailed), stored.State)
-	dupProposal, err := node.store.ReadSafeProposal(ctx, dupID)
-	require.NoError(t, err)
-	require.Nil(t, dupProposal)
+			firstID := uuid.Must(uuid.NewV4()).String()
+			firstReq := &common.Request{
+				Id:        firstID,
+				MixinHash: crypto.Sha256Hash([]byte(firstID)),
+				AssetId:   priceAsset,
+				Amount:    priceAmount,
+				Role:      common.RequestRoleHolder,
+				Action:    existing.action,
+				Curve:     existing.curve,
+				Holder:    coverageKeeperPublicKey,
+				State:     common.RequestStateInitial,
+				CreatedAt: now,
+				Output:    &mtg.Action{UnifiedOutput: mtg.UnifiedOutput{OutputId: uuid.Must(uuid.NewV4()).String()}},
+			}
+			require.NoError(t, node.store.WriteRequestIfNotExist(ctx, firstReq))
+			require.NoError(t, node.store.WriteSafeProposalWithRequest(ctx, &store.SafeProposal{
+				RequestId: firstID,
+				Chain:     existing.chain,
+				Holder:    coverageKeeperPublicKey,
+				Signer:    "existing-signer",
+				Observer:  "existing-observer",
+				Timelock:  24 * time.Hour,
+				Path:      "00000000",
+				Address:   "existing-address-" + existing.name,
+				Extra:     []byte("existing"),
+				Receivers: []string{uuid.Must(uuid.NewV4()).String()},
+				Threshold: 1,
+				CreatedAt: now,
+				UpdatedAt: now,
+			}, nil, firstReq))
+
+			for _, dup := range chains {
+				t.Run("duplicate-"+dup.name, func(t *testing.T) {
+					receiver := uuid.Must(uuid.NewV4())
+					extra := append([]byte{0, 24, 1, 1}, receiver.Bytes()...)
+					dupID := uuid.Must(uuid.NewV4()).String()
+					dupOut := coverageKeeperOutput(node, dupID, dup.action, dup.curve, extra, "holder")
+					dupOut.AssetId = priceAsset
+					dupOut.Amount = priceAmount
+					dupReq, err := node.parseRequest(dupOut)
+					require.NoError(t, err)
+					require.NoError(t, node.store.WriteRequestIfNotExist(ctx, dupReq))
+
+					var txs []*mtg.Transaction
+					var asset string
+					switch dup.action {
+					case common.ActionBitcoinSafeProposeAccount:
+						txs, asset = node.processBitcoinSafeProposeAccount(ctx, dupReq)
+					case common.ActionEthereumSafeProposeAccount:
+						txs, asset = node.processEthereumSafeProposeAccount(ctx, dupReq)
+					default:
+						t.Fatalf("unexpected action %d", dup.action)
+					}
+					require.Empty(t, txs)
+					require.Empty(t, asset)
+
+					stored, err := node.store.ReadRequest(ctx, dupID)
+					require.NoError(t, err)
+					require.Equal(t, uint8(common.RequestStateFailed), stored.State)
+					dupProposal, err := node.store.ReadSafeProposal(ctx, dupID)
+					require.NoError(t, err)
+					require.Nil(t, dupProposal)
+				})
+			}
+		})
+	}
 }

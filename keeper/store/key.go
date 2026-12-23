@@ -95,15 +95,18 @@ func (s *SQLite3Store) AssignSignerAndObserverToHolder(ctx context.Context, req 
 	}
 	defer common.Rollback(tx)
 
-	signer, err := readKeyWithRoleAndHolder(ctx, tx, req.Holder, common.RequestRoleSigner)
+	signer, signerCurve, err := readKeyWithRoleAndHolder(ctx, tx, req.Holder, common.RequestRoleSigner)
 	if err != nil {
 		return "", "", err
 	}
-	observer, err := readKeyWithRoleAndHolder(ctx, tx, req.Holder, common.RequestRoleObserver)
+	observer, observerCurve, err := readKeyWithRoleAndHolder(ctx, tx, req.Holder, common.RequestRoleObserver)
 	if err != nil {
 		return "", "", err
 	}
 	if signer != "" && observer != "" {
+		if signerCurve != common.NormalizeCurve(req.Curve) || observerCurve != common.NormalizeCurve(req.Curve) {
+			return "", "", nil
+		}
 		return signer, observer, nil
 	}
 	if signer != "" || observer != "" {
@@ -137,14 +140,15 @@ func (s *SQLite3Store) AssignSignerAndObserverToHolder(ctx context.Context, req 
 	return signer, observer, tx.Commit()
 }
 
-func readKeyWithRoleAndHolder(ctx context.Context, tx *sql.Tx, holder string, role int) (string, error) {
+func readKeyWithRoleAndHolder(ctx context.Context, tx *sql.Tx, holder string, role int) (string, byte, error) {
 	var public string
-	row := tx.QueryRowContext(ctx, "SELECT public_key FROM keys WHERE holder=? AND role=?", holder, role)
-	err := row.Scan(&public)
+	var curve byte
+	row := tx.QueryRowContext(ctx, "SELECT public_key, curve FROM keys WHERE holder=? AND role=?", holder, role)
+	err := row.Scan(&public, &curve)
 	if err == sql.ErrNoRows {
-		return "", nil
+		return "", 0, nil
 	}
-	return public, err
+	return public, curve, err
 }
 
 func readKeyWithRoleAndCurve(ctx context.Context, tx *sql.Tx, role int, crv byte, cutoff time.Time, pref string) (string, error) {

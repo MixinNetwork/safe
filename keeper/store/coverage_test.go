@@ -185,6 +185,14 @@ func TestCoverageSafesBitcoinAndEthereumDeposits(t *testing.T) {
 	readProposal, err = s.ReadSafeProposalByHolder(ctx, proposal.Holder)
 	require.NoError(t, err)
 	require.Equal(t, proposal.RequestId, readProposal.RequestId)
+	dupProposalReq := coverageRequest(common.ActionEthereumSafeProposeAccount)
+	require.NoError(t, s.WriteRequestIfNotExist(ctx, dupProposalReq))
+	dupProposal := &SafeProposal{
+		RequestId: dupProposalReq.Id, Chain: common.SafeChainEthereum, Holder: proposal.Holder, Signer: "proposal-signer-2", Observer: "proposal-observer-2",
+		Timelock: time.Hour, Path: "00000000", Address: "proposal-address-2", Extra: []byte("extra-2"), Receivers: []string{"one"}, Threshold: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.Error(t, s.WriteSafeProposalWithRequest(ctx, dupProposal, nil, dupProposalReq))
 	readProposal, err = s.ReadSafeProposalByHolder(ctx, "missing")
 	require.NoError(t, err)
 	require.Nil(t, readProposal)

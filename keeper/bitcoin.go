@@ -511,6 +511,12 @@ func (node *Node) processBitcoinSafeProposeAccount(ctx context.Context, req *com
 	if req.Amount.Cmp(plan.OperationPriceAmount) < 0 {
 		return node.failRequest(ctx, req, "")
 	}
+	existing, err := node.store.ReadSafeProposalByHolder(ctx, req.Holder)
+	if err != nil {
+		panic(fmt.Errorf("store.ReadSafeProposalByHolder(%s) => %v", req.Holder, err))
+	} else if existing != nil {
+		return node.failRequest(ctx, req, "")
+	}
 	safe, err := node.store.ReadSafe(ctx, req.Holder)
 	if err != nil {
 		panic(fmt.Errorf("store.ReadSafe(%s) => %v", req.Holder, err))
