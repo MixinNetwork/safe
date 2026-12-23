@@ -469,8 +469,8 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 	if err != nil {
 		return node.failRequest(ctx, req, "")
 	}
-	existed, err := node.store.CheckKeyExisted(ctx, req.Holder)
-	logger.Printf("store.CheckKeyExisted(%s) => %t %v", req.Holder, existed, err)
+	existed, err := node.store.CheckHolderUsed(ctx, req.Holder, req.Curve, arp.Observer)
+	logger.Printf("store.CheckHolderUsed(%s, %d, %s) => %t %v", req.Holder, req.Curve, arp.Observer, existed, err)
 	if err != nil {
 		panic(err)
 	} else if existed {

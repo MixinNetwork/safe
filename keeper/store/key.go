@@ -141,14 +141,35 @@ func (s *SQLite3Store) AssignSignerAndObserverToHolder(ctx context.Context, req 
 	return signer, observer, tx.Commit()
 }
 
-func (s *SQLite3Store) CheckKeyExisted(ctx context.Context, pub string) (bool, error) {
+// CheckHolderUsed reports whether a registered key or an incompatible assignment
+// prevents this holder from proposing an account.
+func (s *SQLite3Store) CheckHolderUsed(ctx context.Context, pub string, crv byte, observerPref string) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer common.Rollback(tx)
 
-	return s.checkExistence(ctx, tx, "SELECT curve FROM keys WHERE public_key=?", pub)
+	existed, err := s.checkExistence(ctx, tx, "SELECT curve FROM keys WHERE public_key=?", pub)
+	if err != nil || existed {
+		return existed, err
+	}
+	reqCrv := common.NormalizeCurve(crv)
+	_, signerCrv, err := readKeyWithRoleAndHolder(ctx, tx, pub, common.RequestRoleSigner)
+	if err != nil {
+		return false, err
+	}
+	observer, observerCrv, err := readKeyWithRoleAndHolder(ctx, tx, pub, common.RequestRoleObserver)
+	if err != nil {
+		return false, err
+	}
+	if signerCrv == 0 && observerCrv == 0 {
+		return false, nil
+	}
+	if signerCrv != observerCrv {
+		panic(pub)
+	}
+	return signerCrv != reqCrv || (observerPref != "" && observerPref != observer), nil
 }
 
 func readKeyWithRoleAndHolder(ctx context.Context, tx *sql.Tx, holder string, role int) (string, byte, error) {

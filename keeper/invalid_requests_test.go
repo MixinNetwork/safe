@@ -1,7 +1,7 @@
 package keeper
 
 import (
-	"encoding/hex"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,63 +47,163 @@ func testOfflineKeeperNode(t *testing.T) *Node {
 func TestEthereumRejectsMVMRequests(t *testing.T) {
 	ctx := common.EnableTestEnvironment(t.Context())
 	node := testOfflineKeeperNode(t)
-	now := time.Now().UTC()
 
-	proposeID := uuid.Must(uuid.NewV4()).String()
-	proposeOut := coverageKeeperOutput(node, proposeID, common.ActionEthereumSafeProposeAccount, common.CurveSecp256k1ECDSAMVM, []byte{0, 1, 1, 1}, "holder")
-	_, err := node.parseRequest(proposeOut)
-	require.ErrorContains(t, err, "invalid request curve")
+	for _, tc := range []struct {
+		name   string
+		action byte
+		role   string
+		extra  []byte
+	}{
+		{"propose", common.ActionEthereumSafeProposeAccount, "holder", testRecipient()},
+		{"approve", common.ActionEthereumSafeApproveAccount, "observer", make([]byte, 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := uuid.Must(uuid.NewV4()).String()
+			out := coverageKeeperOutput(node, id, tc.action, common.CurveSecp256k1ECDSAMVM, tc.extra, tc.role)
+			_, err := node.parseRequest(out)
+			require.ErrorContains(t, err, "invalid request curve")
 
-	proposeReq := &common.Request{
-		Id:        proposeID,
-		MixinHash: crypto.Sha256Hash([]byte(proposeID)),
-		AssetId:   proposeOut.AssetId,
-		Amount:    proposeOut.Amount,
-		Role:      common.RequestRoleHolder,
-		Action:    common.ActionEthereumSafeProposeAccount,
-		Curve:     common.CurveSecp256k1ECDSAMVM,
-		Holder:    coverageKeeperPublicKey,
-		ExtraHEX:  hex.EncodeToString([]byte{0, 1, 1, 1}),
-		State:     common.RequestStateInitial,
-		CreatedAt: now,
-		Output:    proposeOut,
+			txs, asset := node.ProcessOutput(ctx, out)
+			require.Empty(t, txs)
+			require.Empty(t, asset)
+			stored, err := node.store.ReadRequest(ctx, id)
+			require.NoError(t, err)
+			require.Nil(t, stored)
+		})
 	}
-	require.NoError(t, node.store.WriteRequestIfNotExist(ctx, proposeReq))
+}
 
-	txs, asset := node.processEthereumSafeProposeAccount(ctx, proposeReq)
+func requireFailedAccountRequest(t *testing.T, ctx context.Context, node *Node, id string, out *mtg.Action) {
+	t.Helper()
+	txs, asset := node.ProcessOutput(ctx, out)
 	require.Empty(t, txs)
 	require.Empty(t, asset)
-	stored, err := node.store.ReadRequest(ctx, proposeID)
+	stored, err := node.store.ReadRequest(ctx, id)
 	require.NoError(t, err)
+	require.NotNil(t, stored)
 	require.Equal(t, uint8(common.RequestStateFailed), stored.State)
+	proposal, err := node.store.ReadSafeProposal(ctx, id)
+	require.NoError(t, err)
+	require.Nil(t, proposal)
+}
 
-	approveID := uuid.Must(uuid.NewV4()).String()
-	approveOut := coverageKeeperOutput(node, approveID, common.ActionEthereumSafeApproveAccount, common.CurveSecp256k1ECDSAMVM, make([]byte, 64), "observer")
-	_, err = node.parseRequest(approveOut)
-	require.ErrorContains(t, err, "invalid request curve")
+func TestEthereumAccountRejectsBitcoinCurve(t *testing.T) {
+	ctx := common.EnableTestEnvironment(t.Context())
+	node := testOfflineKeeperNode(t)
 
-	approveReq := &common.Request{
-		Id:        approveID,
-		MixinHash: crypto.Sha256Hash([]byte(approveID)),
-		AssetId:   approveOut.AssetId,
-		Amount:    approveOut.Amount,
-		Role:      common.RequestRoleObserver,
-		Action:    common.ActionEthereumSafeApproveAccount,
-		Curve:     common.CurveSecp256k1ECDSAMVM,
-		Holder:    coverageKeeperPublicKey,
-		ExtraHEX:  hex.EncodeToString(make([]byte, 64)),
-		State:     common.RequestStateInitial,
-		CreatedAt: now,
-		Output:    approveOut,
+	// Bitcoin is a valid request curve, so the Ethereum handlers must reject it.
+	id := uuid.Must(uuid.NewV4()).String()
+	out := coverageKeeperOutput(node, id, common.ActionEthereumSafeProposeAccount, common.CurveSecp256k1ECDSABitcoin, testRecipient(), "holder")
+	requireFailedAccountRequest(t, ctx, node, id, out)
+
+	id = uuid.Must(uuid.NewV4()).String()
+	out = coverageKeeperOutput(node, id, common.ActionEthereumSafeApproveAccount, common.CurveSecp256k1ECDSABitcoin, make([]byte, 64), "observer")
+	requireFailedAccountRequest(t, ctx, node, id, out)
+}
+
+func TestAccountProposalRejectsRegisteredKeyAsHolder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		role   byte
+		action byte
+	}{
+		{"signer", common.RequestRoleSigner, common.OperationTypeKeygenOutput},
+		{"observer", common.RequestRoleObserver, common.ActionObserverAddKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := common.EnableTestEnvironment(t.Context())
+			node := testOfflineKeeperNode(t)
+			testUpdateAccountPrice(ctx, require.New(t), node)
+			testEthereumUpdateAccountPrice(ctx, require.New(t), node)
+
+			extra := make([]byte, 34)
+			extra[0] = tc.role
+			keyID := uuid.Must(uuid.NewV4()).String()
+			keyOut := coverageKeeperOutput(node, keyID, tc.action, common.CurveSecp256k1ECDSAEthereum, extra, tc.name)
+			node.ProcessOutput(ctx, keyOut)
+			key, err := node.store.ReadKey(ctx, coverageKeeperPublicKey)
+			require.NoError(t, err)
+			require.NotNil(t, key)
+			require.Equal(t, tc.role, key.Role)
+			require.False(t, key.Holder.Valid)
+
+			price := decimal.NewFromFloat(testAccountPriceAmount)
+			for _, action := range []byte{common.ActionBitcoinSafeProposeAccount, common.ActionEthereumSafeProposeAccount} {
+				id := uuid.Must(uuid.NewV4()).String()
+				out := testBuildHolderRequest(ctx, node, id, key.Public, action, testAccountPriceAssetId, testRecipient(), price)
+				requireFailedAccountRequest(t, ctx, node, id, out)
+			}
+			proposal, err := node.store.ReadSafeProposalByHolder(ctx, key.Public)
+			require.NoError(t, err)
+			require.Nil(t, proposal)
+			after, err := node.store.ReadKey(ctx, key.Public)
+			require.NoError(t, err)
+			require.Equal(t, key, after)
+		})
 	}
-	require.NoError(t, node.store.WriteRequestIfNotExist(ctx, approveReq))
+}
 
-	txs, asset = node.processEthereumSafeApproveAccount(ctx, approveReq)
-	require.Empty(t, txs)
-	require.Empty(t, asset)
-	stored, err = node.store.ReadRequest(ctx, approveID)
-	require.NoError(t, err)
-	require.Equal(t, uint8(common.RequestStateFailed), stored.State)
+func TestAccountProposalRejectsObserverChangeAfterFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		action   byte
+		keyCurve byte
+	}{
+		{"bitcoin", common.ActionBitcoinSafeProposeAccount, common.CurveSecp256k1ECDSABitcoin},
+		{"polygon", common.ActionEthereumSafeProposeAccount, common.CurveSecp256k1ECDSAEthereum},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := common.EnableTestEnvironment(t.Context())
+			node := testOfflineKeeperNode(t)
+			testUpdateAccountPrice(ctx, require.New(t), node)
+			testEthereumUpdateAccountPrice(ctx, require.New(t), node)
+
+			signer := testPublicKey(testBitcoinKeyAccountantPrivate)
+			observer := testPublicKey(testBitcoinKeyObserverPrivate)
+			other := testPublicKey(testBitcoinKeyDummyHolderPrivate)
+			newID := func() string { return uuid.Must(uuid.NewV4()).String() }
+			signerExtra := make([]byte, 34)
+			signerExtra[0] = common.RequestRoleSigner
+			signerOut := testBuildSignerOutput(ctx, node, newID(), signer, common.OperationTypeKeygenOutput, signerExtra, tc.keyCurve)
+			node.ProcessOutput(ctx, signerOut)
+			observerExtra := make([]byte, 34)
+			observerExtra[0] = common.RequestRoleObserver
+			observerExtra[33] = common.RequestFlagCustomObserverKey
+			observerOut := testBuildObserverRequest(ctx, node, newID(), observer, common.ActionObserverAddKey, observerExtra, tc.keyCurve)
+			node.ProcessOutput(ctx, observerOut)
+
+			price := decimal.NewFromFloat(testAccountPriceAmount)
+			proposal := func(id, pref string) *mtg.Action {
+				extra := append(testRecipient(), common.DecodeHexOrPanic(pref)...)
+				return testBuildHolderRequest(ctx, node, id, coverageKeeperPublicKey, tc.action, testAccountPriceAssetId, extra, price)
+			}
+			req, err := node.parseRequest(proposal(newID(), observer))
+			require.NoError(t, err)
+			used, err := node.store.CheckHolderUsed(ctx, req.Holder, req.Curve, observer)
+			require.NoError(t, err)
+			require.False(t, used)
+
+			// Key assignment commits before the proposal is saved.
+			require.NoError(t, node.store.WriteRequestIfNotExist(ctx, req))
+			s, o, err := node.store.AssignSignerAndObserverToHolder(ctx, req, SafeKeyBackupMaturity, observer)
+			require.NoError(t, err)
+			require.Equal(t, signer, s)
+			require.Equal(t, observer, o)
+			require.NoError(t, node.store.FailRequest(ctx, req, "", nil))
+
+			id := newID()
+			requireFailedAccountRequest(t, ctx, node, id, proposal(id, other))
+			for _, pref := range []string{"", observer, other} {
+				used, err := node.store.CheckHolderUsed(ctx, req.Holder, req.Curve, pref)
+				require.NoError(t, err)
+				require.Equal(t, pref == other, used, "observer preference %q", pref)
+			}
+			s, o, err = node.store.AssignSignerAndObserverToHolder(ctx, req, SafeKeyBackupMaturity, "")
+			require.NoError(t, err)
+			require.Equal(t, signer, s)
+			require.Equal(t, observer, o)
+		})
+	}
 }
 
 func TestAllChainsRejectDuplicateHolderProposal(t *testing.T) {
@@ -194,29 +294,7 @@ func TestAllChainsRejectDuplicateHolderProposal(t *testing.T) {
 					dupOut := coverageKeeperOutput(node, dupID, dup.action, dup.curve, extra, "holder")
 					dupOut.AssetId = priceAsset
 					dupOut.Amount = priceAmount
-					dupReq, err := node.parseRequest(dupOut)
-					require.NoError(t, err)
-					require.NoError(t, node.store.WriteRequestIfNotExist(ctx, dupReq))
-
-					var txs []*mtg.Transaction
-					var asset string
-					switch dup.action {
-					case common.ActionBitcoinSafeProposeAccount:
-						txs, asset = node.processBitcoinSafeProposeAccount(ctx, dupReq)
-					case common.ActionEthereumSafeProposeAccount:
-						txs, asset = node.processEthereumSafeProposeAccount(ctx, dupReq)
-					default:
-						t.Fatalf("unexpected action %d", dup.action)
-					}
-					require.Empty(t, txs)
-					require.Empty(t, asset)
-
-					stored, err := node.store.ReadRequest(ctx, dupID)
-					require.NoError(t, err)
-					require.Equal(t, uint8(common.RequestStateFailed), stored.State)
-					dupProposal, err := node.store.ReadSafeProposal(ctx, dupID)
-					require.NoError(t, err)
-					require.Nil(t, dupProposal)
+					requireFailedAccountRequest(t, ctx, node, dupID, dupOut)
 				})
 			}
 		})
