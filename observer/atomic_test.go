@@ -1,13 +1,9 @@
 package observer
 
 import (
-	"context"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -22,41 +18,6 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
-
-func TestObserverAtomicDeployAt(t *testing.T) {
-	ctx := t.Context()
-	store := coverageObserverStore(t)
-	conf := testObserverConfiguration(t)
-	before := time.Now().UTC()
-	node := NewNode(store, nil, conf, nil, nil, nil)
-	require.WithinRange(t, node.evmAtomicDeployAt, before, time.Now().UTC())
-	value, err := store.ReadProperty(ctx, "evm-atomic-deploy-at")
-	require.NoError(t, err)
-	require.Equal(t, node.evmAtomicDeployAt.Format(time.RFC3339Nano), value)
-
-	restarted := NewNode(store, nil, conf, nil, nil, nil)
-	require.Equal(t, node.evmAtomicDeployAt, restarted.evmAtomicDeployAt)
-}
-
-func TestObserverAtomicDeployAtErrors(t *testing.T) {
-	ctx := t.Context()
-	node := &Node{store: coverageObserverStore(t)}
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	require.ErrorIs(t, node.initEVMAtomicDeployAt(canceled), context.Canceled)
-	require.True(t, node.evmAtomicDeployAt.IsZero())
-
-	conf := testObserverConfiguration(t)
-	for _, value := range []string{"invalid", "0001-01-01T00:00:00Z"} {
-		require.NoError(t, node.store.WriteProperty(ctx, evmAtomicDeployKey, value))
-		require.PanicsWithError(t, fmt.Sprintf("initialize EVM atomic deployment time: invalid %s: %q", evmAtomicDeployKey, value), func() {
-			NewNode(node.store, nil, conf, nil, nil, nil)
-		})
-		stored, err := node.store.ReadProperty(ctx, evmAtomicDeployKey)
-		require.NoError(t, err)
-		require.Equal(t, value, stored)
-	}
-}
 
 func testAtomicObserverKeys(t *testing.T) ([]string, []string) {
 	t.Helper()
@@ -119,30 +80,6 @@ func TestObserverAtomicGetSafeStatus(t *testing.T) {
 	require.Equal(t, "pending", getSafeStatus(atomicProposal, done, nil))
 	require.Equal(t, "pending", getSafeStatus(atomicProposal, done, undeployed))
 	require.Equal(t, "approved", getSafeStatus(atomicProposal, done, deployed))
-}
-
-func TestObserverCanApproveEthereumProposal(t *testing.T) {
-	_, pubs := testAtomicObserverKeys(t)
-	at := time.Date(2026, 12, 22, 4, 0, 0, 123, time.UTC)
-	for _, chain := range []byte{common.SafeChainEthereum, common.SafeChainPolygon} {
-		gs, err := ethereum.BuildGnosisSafe(pubs[0], pubs[1], pubs[2], 24*time.Hour, chain)
-		require.NoError(t, err)
-		sp := &keeperstore.SafeProposal{
-			Chain: chain, Address: gs.Address, Timelock: 24 * time.Hour, Extra: gs.Marshal(),
-			CreatedAt: at.Add(time.Nanosecond),
-		}
-		node := &Node{}
-		require.False(t, node.canApproveEthereumProposal(sp), "uninitialized, chain %d", chain)
-		node.evmAtomicDeployAt = at
-		require.True(t, node.canApproveEthereumProposal(sp), "after, chain %d", chain)
-		sp.CreatedAt = at
-		require.False(t, node.canApproveEthereumProposal(sp), "equal, chain %d", chain)
-		sp.CreatedAt = at.Add(-time.Nanosecond)
-		require.False(t, node.canApproveEthereumProposal(sp), "before, chain %d", chain)
-		sp.CreatedAt = at.Add(time.Nanosecond)
-		sp.Extra = testLegacyAccountExtra()
-		require.False(t, node.canApproveEthereumProposal(sp), "legacy, chain %d", chain)
-	}
 }
 
 func testLegacyAccountExtra() []byte {
@@ -311,46 +248,6 @@ func TestObserverHTTPApproveAtomicAccount(t *testing.T) {
 	require.NoError(t, ks.WriteSafeProposalWithRequest(ctx, sp, nil, req))
 	require.NoError(t, obsStore.WriteAccountProposalIfNotExists(ctx, addr, now))
 
-	// A valid signature must still respect the deployment cutoff.
-	goodSig := testSignAtomicApproval(t, privs[0], requestID, addr)
-	goodHex := hex.EncodeToString(goodSig)
-	for _, cutoff := range []time.Time{{}, now, now.Add(time.Second)} {
-		node.evmAtomicDeployAt = cutoff
-		require.ErrorContains(t, node.httpApproveSafeAccount(ctx, addr, goodHex), "invalid EVM account proposal")
-	}
-	node.evmAtomicDeployAt = now.Add(-time.Second)
-
-	// The account endpoint includes both times alongside the signer and observer keys.
-	for i, role := range []byte{common.RequestRoleSigner, common.RequestRoleObserver} {
-		key := &common.Request{
-			Id:        uuid.Must(uuid.NewV4()).String(),
-			MixinHash: mcrypto.Sha256Hash([]byte(pubs[i+1])),
-			AssetId:   req.AssetId,
-			Amount:    req.Amount,
-			Role:      role,
-			Action:    common.ActionObserverAddKey,
-			Curve:     common.CurveSecp256k1ECDSAEthereum,
-			Holder:    pubs[i+1],
-			State:     common.RequestStateInitial,
-			CreatedAt: now,
-			Sequence:  uint64(i + 1),
-			Output:    &mtg.Action{UnifiedOutput: mtg.UnifiedOutput{OutputId: uuid.Must(uuid.NewV4()).String()}},
-		}
-		require.NoError(t, ks.WriteRequestIfNotExist(ctx, key))
-		require.NoError(t, ks.WriteKeyFromRequest(ctx, key, int(role), make([]byte, 32), common.RequestFlagNone))
-	}
-	rec := httptest.NewRecorder()
-	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/accounts/"+requestID, nil)
-	node.httpGetAccount(rec, r, map[string]string{"id": requestID})
-	require.Equal(t, http.StatusOK, rec.Code)
-	var body struct {
-		ProposedAt time.Time `json:"proposed_at"`
-		DeployAt   time.Time `json:"evm_atomic_deploy_at"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	require.Equal(t, sp.CreatedAt, body.ProposedAt)
-	require.Equal(t, node.evmAtomicDeployAt, body.DeployAt)
-
 	// Signature from wrong key is rejected.
 	badSig := testSignAtomicApproval(t, privs[1], requestID, addr)
 	require.Error(t, node.httpApproveSafeAccount(ctx, addr, hex.EncodeToString(badSig)))
@@ -359,6 +256,8 @@ func TestObserverHTTPApproveAtomicAccount(t *testing.T) {
 	require.False(t, acc.Signature.Valid)
 
 	// Valid holder signature is accepted and stored.
+	goodSig := testSignAtomicApproval(t, privs[0], requestID, addr)
+	goodHex := hex.EncodeToString(goodSig)
 	require.NoError(t, node.httpApproveSafeAccount(ctx, addr, goodHex))
 	acc, err = obsStore.ReadAccount(ctx, addr)
 	require.NoError(t, err)

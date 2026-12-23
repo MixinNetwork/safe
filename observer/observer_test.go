@@ -38,8 +38,7 @@ func init() {
 	util.SetTestUserAgent("Observer")
 }
 
-func testObserverConfiguration(t *testing.T) *Configuration {
-	t.Helper()
+func TestObserverConfiguration(t *testing.T) {
 	f, err := os.ReadFile("../config/example.toml")
 	require.NoError(t, err)
 	var conf struct {
@@ -47,17 +46,12 @@ func testObserverConfiguration(t *testing.T) *Configuration {
 	}
 	require.NoError(t, toml.Unmarshal(f, &conf))
 	require.NotNil(t, conf.Observer)
-	return conf.Observer
-}
-
-func TestObserverConfiguration(t *testing.T) {
-	conf := testObserverConfiguration(t)
-	require.NoError(t, conf.Validate())
+	require.NoError(t, conf.Observer.Validate())
 	for chain, params := range map[string]ChainParams{
-		"bitcoin":  conf.Bitcoin,
-		"litecoin": conf.Litecoin,
-		"ethereum": conf.Ethereum,
-		"polygon":  conf.Polygon,
+		"bitcoin":  conf.Observer.Bitcoin,
+		"litecoin": conf.Observer.Litecoin,
+		"ethereum": conf.Observer.Ethereum,
+		"polygon":  conf.Observer.Polygon,
 	} {
 		require.NotEmpty(t, params.OperationPriceAssetId, chain)
 	}

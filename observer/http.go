@@ -1126,17 +1126,15 @@ func (node *Node) renderAccount(ctx context.Context, w http.ResponseWriter, r *h
 			return
 		}
 		common.RenderJSON(w, r, http.StatusOK, map[string]any{
-			"chain":                sp.Chain,
-			"id":                   sp.RequestId,
-			"address":              sp.Address,
-			"balances":             bs,
-			"pending_balances":     ps,
-			"proposed_at":          sp.CreatedAt.UTC(),
-			"evm_atomic_deploy_at": node.evmAtomicDeployAt,
-			"nonce":                nonce,
-			"keys":                 node.viewSafeXPubs(r.Context(), sp),
-			"safe_asset_id":        safeAssetId,
-			"state":                getSafeStatus(sp, safe, account),
+			"chain":            sp.Chain,
+			"id":               sp.RequestId,
+			"address":          sp.Address,
+			"balances":         bs,
+			"pending_balances": ps,
+			"nonce":            nonce,
+			"keys":             node.viewSafeXPubs(r.Context(), sp),
+			"safe_asset_id":    safeAssetId,
+			"state":            getSafeStatus(sp, safe, account),
 		})
 	default:
 		common.RenderJSON(w, r, http.StatusNotFound, map[string]any{"error": "chain"})
