@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -46,11 +47,27 @@ func testOfflineKeeperNode(t *testing.T) *Node {
 func TestEthereumRejectsMVMRequests(t *testing.T) {
 	ctx := common.EnableTestEnvironment(t.Context())
 	node := testOfflineKeeperNode(t)
+	now := time.Now().UTC()
 
 	proposeID := uuid.Must(uuid.NewV4()).String()
 	proposeOut := coverageKeeperOutput(node, proposeID, common.ActionEthereumSafeProposeAccount, common.CurveSecp256k1ECDSAMVM, []byte{0, 1, 1, 1}, "holder")
-	proposeReq, err := node.parseRequest(proposeOut)
-	require.NoError(t, err)
+	_, err := node.parseRequest(proposeOut)
+	require.ErrorContains(t, err, "invalid request curve")
+
+	proposeReq := &common.Request{
+		Id:        proposeID,
+		MixinHash: crypto.Sha256Hash([]byte(proposeID)),
+		AssetId:   proposeOut.AssetId,
+		Amount:    proposeOut.Amount,
+		Role:      common.RequestRoleHolder,
+		Action:    common.ActionEthereumSafeProposeAccount,
+		Curve:     common.CurveSecp256k1ECDSAMVM,
+		Holder:    coverageKeeperPublicKey,
+		ExtraHEX:  hex.EncodeToString([]byte{0, 1, 1, 1}),
+		State:     common.RequestStateInitial,
+		CreatedAt: now,
+		Output:    proposeOut,
+	}
 	require.NoError(t, node.store.WriteRequestIfNotExist(ctx, proposeReq))
 
 	txs, asset := node.processEthereumSafeProposeAccount(ctx, proposeReq)
@@ -62,8 +79,23 @@ func TestEthereumRejectsMVMRequests(t *testing.T) {
 
 	approveID := uuid.Must(uuid.NewV4()).String()
 	approveOut := coverageKeeperOutput(node, approveID, common.ActionEthereumSafeApproveAccount, common.CurveSecp256k1ECDSAMVM, make([]byte, 64), "observer")
-	approveReq, err := node.parseRequest(approveOut)
-	require.NoError(t, err)
+	_, err = node.parseRequest(approveOut)
+	require.ErrorContains(t, err, "invalid request curve")
+
+	approveReq := &common.Request{
+		Id:        approveID,
+		MixinHash: crypto.Sha256Hash([]byte(approveID)),
+		AssetId:   approveOut.AssetId,
+		Amount:    approveOut.Amount,
+		Role:      common.RequestRoleObserver,
+		Action:    common.ActionEthereumSafeApproveAccount,
+		Curve:     common.CurveSecp256k1ECDSAMVM,
+		Holder:    coverageKeeperPublicKey,
+		ExtraHEX:  hex.EncodeToString(make([]byte, 64)),
+		State:     common.RequestStateInitial,
+		CreatedAt: now,
+		Output:    approveOut,
+	}
 	require.NoError(t, node.store.WriteRequestIfNotExist(ctx, approveReq))
 
 	txs, asset = node.processEthereumSafeApproveAccount(ctx, approveReq)

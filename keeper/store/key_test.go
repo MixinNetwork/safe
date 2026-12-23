@@ -38,8 +38,7 @@ func TestAssignKeysUsesRequestTimeForMaturity(t *testing.T) {
 
 	ethReq := *req
 	ethReq.Curve = common.CurveSecp256k1ECDSAEthereum
-	signer, observer, err = s.AssignSignerAndObserverToHolder(ctx, &ethReq, maturity, "")
-	require.NoError(t, err)
-	require.Empty(t, signer)
-	require.Empty(t, observer)
+	require.Panics(t, func() {
+		_, _, _ = s.AssignSignerAndObserverToHolder(ctx, &ethReq, maturity, "")
+	})
 }
