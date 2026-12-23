@@ -95,17 +95,18 @@ func (s *SQLite3Store) AssignSignerAndObserverToHolder(ctx context.Context, req 
 	}
 	defer common.Rollback(tx)
 
-	signer, signerCurve, err := readKeyWithRoleAndHolder(ctx, tx, req.Holder, common.RequestRoleSigner)
+	reqCrv := common.NormalizeCurve(req.Curve)
+	signer, signerCrv, err := readKeyWithRoleAndHolder(ctx, tx, req.Holder, common.RequestRoleSigner)
 	if err != nil {
 		return "", "", err
 	}
-	observer, observerCurve, err := readKeyWithRoleAndHolder(ctx, tx, req.Holder, common.RequestRoleObserver)
+	observer, observerCrv, err := readKeyWithRoleAndHolder(ctx, tx, req.Holder, common.RequestRoleObserver)
 	if err != nil {
 		return "", "", err
 	}
 	if signer != "" && observer != "" {
-		if signerCurve != common.NormalizeCurve(req.Curve) || observerCurve != common.NormalizeCurve(req.Curve) {
-			return "", "", nil
+		if signerCrv != reqCrv || observerCrv != reqCrv {
+			panic(fmt.Errorf("AssignSignerAndObserverToHolder(%s) => %s %s", req.Holder, signer, observer))
 		}
 		return signer, observer, nil
 	}
@@ -114,11 +115,11 @@ func (s *SQLite3Store) AssignSignerAndObserverToHolder(ctx context.Context, req 
 	}
 
 	cutoff := req.CreatedAt.Add(-maturity)
-	signer, err = readKeyWithRoleAndCurve(ctx, tx, common.RequestRoleSigner, common.NormalizeCurve(req.Curve), cutoff, "")
+	signer, err = readKeyWithRoleAndCurve(ctx, tx, common.RequestRoleSigner, reqCrv, cutoff, "")
 	if err != nil {
 		return "", "", err
 	}
-	observer, err = readKeyWithRoleAndCurve(ctx, tx, common.RequestRoleObserver, common.NormalizeCurve(req.Curve), cutoff, observerPref)
+	observer, err = readKeyWithRoleAndCurve(ctx, tx, common.RequestRoleObserver, reqCrv, cutoff, observerPref)
 	if err != nil {
 		return "", "", err
 	}
@@ -127,17 +128,27 @@ func (s *SQLite3Store) AssignSignerAndObserverToHolder(ctx context.Context, req 
 	}
 
 	err = s.execOne(ctx, tx, "UPDATE keys SET holder=?, updated_at=? WHERE public_key=? AND holder IS NULL AND role=? AND curve=?",
-		req.Holder, req.CreatedAt, signer, common.RequestRoleSigner, common.NormalizeCurve(req.Curve))
+		req.Holder, req.CreatedAt, signer, common.RequestRoleSigner, reqCrv)
 	if err != nil {
 		return "", "", fmt.Errorf("UPDATE keys %v", err)
 	}
 	err = s.execOne(ctx, tx, "UPDATE keys SET holder=?, updated_at=? WHERE public_key=? AND holder IS NULL AND role=? AND curve=?",
-		req.Holder, req.CreatedAt, observer, common.RequestRoleObserver, common.NormalizeCurve(req.Curve))
+		req.Holder, req.CreatedAt, observer, common.RequestRoleObserver, reqCrv)
 	if err != nil {
 		return "", "", fmt.Errorf("UPDATE keys %v", err)
 	}
 
 	return signer, observer, tx.Commit()
+}
+
+func (s *SQLite3Store) CheckKeyExisted(ctx context.Context, pub string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer common.Rollback(tx)
+
+	return s.checkExistence(ctx, tx, "SELECT curve FROM keys WHERE public_key=?", pub)
 }
 
 func readKeyWithRoleAndHolder(ctx context.Context, tx *sql.Tx, holder string, role int) (string, byte, error) {
