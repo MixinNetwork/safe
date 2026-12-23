@@ -120,6 +120,10 @@ func (node *Node) keeperSaveTransactionProposal(ctx context.Context, chain byte,
 	return node.store.WriteTransactionApprovalIfNotExists(ctx, approval)
 }
 
+func (node *Node) canApproveEthereumProposal(sp *store.SafeProposal) bool {
+	return !node.evmAtomicDeployAt.IsZero() && sp.CreatedAt.After(node.evmAtomicDeployAt) && sp.IsValidEthereumProposal()
+}
+
 func (node *Node) httpApproveSafeAccount(ctx context.Context, addr, signature string) error {
 	logger.Printf("node.httpApproveSafeAccount(%s, %s)", addr, signature)
 	proposed, err := node.store.CheckAccountProposed(ctx, addr)
@@ -150,7 +154,7 @@ func (node *Node) httpApproveSafeAccount(ctx context.Context, addr, signature st
 		if err != nil {
 			return err
 		}
-		if !sp.IsValidEthereumProposal() {
+		if !node.canApproveEthereumProposal(sp) {
 			return fmt.Errorf("invalid EVM account proposal")
 		}
 		err = ethereum.VerifyAtomicApproval(sp.Holder, sp.RequestId, sp.Address, sig)

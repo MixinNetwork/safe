@@ -27,17 +27,19 @@ import (
 
 const (
 	snapshotsCheckpointKey  = "snapshots-checkpoint"
+	evmAtomicDeployKey      = "evm-atomic-deploy-at"
 	depositNetworkInfoDelay = 3 * time.Minute
 )
 
 type Node struct {
-	conf        *Configuration
-	aesKey      [32]byte
-	keeper      *mtg.Configuration
-	mixin       *mixin.Client
-	wallet      *common.MixinWallet
-	keeperStore *store.SQLite3Store
-	store       *SQLite3Store
+	conf              *Configuration
+	aesKey            [32]byte
+	keeper            *mtg.Configuration
+	mixin             *mixin.Client
+	wallet            *common.MixinWallet
+	keeperStore       *store.SQLite3Store
+	store             *SQLite3Store
+	evmAtomicDeployAt time.Time
 }
 
 func NewNode(db *SQLite3Store, kd *store.SQLite3Store, conf *Configuration, keeper *mtg.Configuration, mixin *mixin.Client, wallet *common.MixinWallet) *Node {
@@ -55,7 +57,34 @@ func NewNode(db *SQLite3Store, kd *store.SQLite3Store, conf *Configuration, keep
 	}
 	node.aesKey = common.ECDHEd25519(conf.PrivateKey, conf.KeeperPublicKey)
 	abi.InitFactoryContractAddress(conf.PolygonFactoryAddress)
+	// HTTP can start before Boot, so the cutoff must be set before publishing the node.
+	err = node.initEVMAtomicDeployAt(context.Background())
+	if err != nil {
+		panic(fmt.Errorf("initialize EVM atomic deployment time: %w", err))
+	}
 	return node
+}
+
+func (node *Node) initEVMAtomicDeployAt(ctx context.Context) error {
+	value, err := node.store.ReadProperty(ctx, evmAtomicDeployKey)
+	if err != nil {
+		return err
+	}
+
+	at := time.Now().UTC()
+	if value == "" {
+		err = node.store.WriteProperty(ctx, evmAtomicDeployKey, at.Format(time.RFC3339Nano))
+		if err != nil {
+			return err
+		}
+	} else {
+		at, err = time.Parse(time.RFC3339Nano, value)
+		if err != nil || at.IsZero() {
+			return fmt.Errorf("invalid %s: %q", evmAtomicDeployKey, value)
+		}
+	}
+	node.evmAtomicDeployAt = at
+	return nil
 }
 
 func (node *Node) Boot(ctx context.Context) {
@@ -66,7 +95,6 @@ func (node *Node) Boot(ctx context.Context) {
 			panic(fmt.Errorf("MultiSendCallOnly check failed on EVM chain %d: %w", ethereum.GetEvmChainID(int64(chain)), err))
 		}
 	}
-
 	for _, chain := range []byte{
 		common.SafeChainBitcoin,
 		common.SafeChainLitecoin,
@@ -182,7 +210,7 @@ func (node *Node) sendAccountApprovals(ctx context.Context) {
 				action = common.ActionBitcoinSafeApproveAccount
 				extra = append(rid.Bytes(), sig...)
 			case common.SafeChainPolygon, common.SafeChainEthereum:
-				if !sp.IsValidEthereumProposal() {
+				if !node.canApproveEthereumProposal(sp) {
 					continue
 				}
 				_, assetId, _ = node.ethereumParams(sp.Chain)
