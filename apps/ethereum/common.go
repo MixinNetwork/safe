@@ -351,6 +351,7 @@ func GetMixinChainID(chain int64) string {
 	}
 }
 
+// FIXME fetch with the block number
 func FetchAsset(ctx context.Context, chain byte, rpc, address string) (*Asset, error) {
 	addr := common.HexToAddress(address)
 	assetId := GenerateAssetId(chain, strings.ToLower(address))

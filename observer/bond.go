@@ -149,19 +149,6 @@ func (node *Node) fetchMixinAsset(ctx context.Context, id string) (*Asset, error
 }
 
 func (node *Node) fetchAssetMeta(ctx context.Context, id string) (*Asset, error) {
-	if common.CheckTestEnvironment(ctx) && id == common.SafeBitcoinChainId {
-		// The migration fixture depends on the original BTC symbol and name.
-		return &Asset{
-			AssetId:   id,
-			MixinId:   crypto.Sha256Hash([]byte(id)).String(),
-			Symbol:    "BTC",
-			Name:      "Bitcoin",
-			Decimals:  bitcoin.ValuePrecision,
-			Chain:     common.SafeChainBitcoin,
-			CreatedAt: time.Now().UTC(),
-		}, nil
-	}
-
 	meta, err := node.store.ReadAssetMeta(ctx, id)
 	if err != nil || meta != nil {
 		return meta, err
