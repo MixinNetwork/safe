@@ -15,6 +15,7 @@ import (
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/common/abi"
 	"github.com/MixinNetwork/safe/keeper"
+	"github.com/MixinNetwork/safe/util"
 	"github.com/btcsuite/btcd/btcec/v2"
 	ec "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
@@ -32,6 +33,10 @@ const (
 	testPolygonBondAssetId      = "728ed44b-a751-3b49-81e0-003815c8184c"
 	testReceiverAddress         = "0x9d04735aaEB73535672200950fA77C2dFC86eB21"
 )
+
+func init() {
+	util.SetTestUserAgent("Observer")
+}
 
 func TestObserverConfiguration(t *testing.T) {
 	f, err := os.ReadFile("../config/example.toml")

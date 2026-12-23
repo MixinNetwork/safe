@@ -8,7 +8,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/MixinNetwork/bot-api-go-client/v4"
 	"github.com/MixinNetwork/mixin/crypto"
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/config"
@@ -28,11 +27,8 @@ func SignerBootCmd(c *cli.Context) error {
 	ctx := c.Context
 
 	version := c.App.Metadata["VERSION"].(string)
-	ua := fmt.Sprintf("Mixin Safe Signer (%s)", version)
-	resty := mixin.GetRestyClient()
-	resty.SetTimeout(time.Second * 30)
-	resty.SetHeader("User-Agent", ua)
-	bot.SetUserAgent(ua)
+	mixin.GetRestyClient().SetTimeout(time.Second * 30)
+	util.SetMixinUserAgent("Signer", version)
 
 	mc, err := config.ReadConfiguration(c.String("config"), "signer")
 	if err != nil {

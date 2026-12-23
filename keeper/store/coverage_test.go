@@ -125,8 +125,11 @@ func TestCoveragePropertiesRequestsNetworkAndKeys(t *testing.T) {
 	require.Nil(t, readAsset)
 	require.Error(t, s.WriteAssetMeta(ctx, asset))
 
-	signerReq := coverageKeyRequest(common.RequestRoleSigner, time.Now().Add(-2*time.Hour))
-	observerReq := coverageKeyRequest(common.RequestRoleObserver, time.Now().Add(-2*time.Hour))
+	accountReq := coverageRequest(common.ActionBitcoinSafeProposeAccount)
+	accountReq.Holder = "account-holder"
+	keyCreatedAt := accountReq.CreatedAt.Add(-2 * time.Hour)
+	signerReq := coverageKeyRequest(common.RequestRoleSigner, keyCreatedAt)
+	observerReq := coverageKeyRequest(common.RequestRoleObserver, keyCreatedAt)
 	require.NoError(t, s.WriteRequestIfNotExist(ctx, signerReq))
 	require.NoError(t, s.WriteRequestIfNotExist(ctx, observerReq))
 	require.NoError(t, s.WriteKeyFromRequest(ctx, signerReq, common.RequestRoleSigner, []byte("signer-extra"), common.RequestFlagNone))
@@ -138,8 +141,6 @@ func TestCoveragePropertiesRequestsNetworkAndKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 
-	accountReq := coverageRequest(common.ActionBitcoinSafeProposeAccount)
-	accountReq.Holder = "account-holder"
 	signer, observer, err := s.AssignSignerAndObserverToHolder(ctx, accountReq, time.Hour, "")
 	require.NoError(t, err)
 	require.Equal(t, signerReq.Holder, signer)
@@ -181,6 +182,12 @@ func TestCoverageSafesBitcoinAndEthereumDeposits(t *testing.T) {
 	readProposal, err = s.ReadSafeProposalByAddress(ctx, proposal.Address)
 	require.NoError(t, err)
 	require.Equal(t, proposal.RequestId, readProposal.RequestId)
+	readProposal, err = s.ReadSafeProposalByHolder(ctx, proposal.Holder)
+	require.NoError(t, err)
+	require.Equal(t, proposal.RequestId, readProposal.RequestId)
+	readProposal, err = s.ReadSafeProposalByHolder(ctx, "missing")
+	require.NoError(t, err)
+	require.Nil(t, readProposal)
 	readProposal, err = s.ReadSafeProposal(ctx, "missing")
 	require.NoError(t, err)
 	require.Nil(t, readProposal)

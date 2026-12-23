@@ -22,6 +22,7 @@ import (
 	"github.com/MixinNetwork/safe/common/abi"
 	"github.com/MixinNetwork/safe/mtg"
 	"github.com/MixinNetwork/safe/signer"
+	"github.com/MixinNetwork/safe/util"
 	"github.com/btcsuite/btcd/address/v2"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
@@ -57,6 +58,10 @@ const (
 )
 
 var sequence uint64 = 5000000
+
+func init() {
+	util.SetTestUserAgent("Keeper")
+}
 
 func TestBitcoinKeeper(t *testing.T) {
 	require := require.New(t)

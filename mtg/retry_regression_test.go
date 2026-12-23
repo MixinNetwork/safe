@@ -38,6 +38,8 @@ func TestCheckRetryableError(t *testing.T) {
 		{"host unreachable", syscall.EHOSTUNREACH, true},
 		{"broken pipe", syscall.EPIPE, true},
 		{"timeout", syscall.ETIMEDOUT, true},
+		{"Linux timeout message", errors.New("connection timed out"), true},
+		{"macOS timeout message", errors.New("operation timed out"), true},
 		{"temporary DNS failure", &net.DNSError{Err: "Temporary failure in name resolution", IsTemporary: true}, true},
 		{"lowercase DNS failure", errors.New("lookup kernel.invalid: temporary failure in name resolution"), true},
 		{"DNS server failure", &net.DNSError{Err: "server misbehaving", IsTemporary: true}, true},

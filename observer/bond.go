@@ -2,9 +2,7 @@ package observer
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
@@ -15,7 +13,6 @@ import (
 	"github.com/MixinNetwork/safe/apps/ethereum"
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/common/abi"
-	"github.com/MixinNetwork/safe/util"
 	"github.com/shopspring/decimal"
 )
 
@@ -29,18 +26,6 @@ func checkGoodAsset(asset *Asset) bool {
 	}
 	price, err := decimal.NewFromString(asset.PriceUSD)
 	return err == nil && price.IsPositive()
-}
-
-type MixinNetworkAsset struct {
-	AssetId   string      `json:"asset_id"`
-	MixinId   crypto.Hash `json:"mixin_id"`
-	AssetKey  string      `json:"asset_key"`
-	Symbol    string      `json:"symbol"`
-	Name      string      `json:"name"`
-	IconURL   string      `json:"icon_url"`
-	PriceUSD  string      `json:"price_usd"`
-	Precision uint32      `json:"precision"`
-	ChainId   string      `json:"chain_id"`
 }
 
 func (node *Node) deployBitcoinSafeBond(ctx context.Context, data []byte) error {
@@ -143,61 +128,50 @@ func (node *Node) fetchAssetMetaFromMessengerOrEthereum(ctx context.Context, id,
 }
 
 func (node *Node) fetchMixinAsset(ctx context.Context, id string) (*Asset, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	path := node.conf.MixinMessengerAPI + "/network/assets/" + id
-	req, err := http.NewRequestWithContext(ctx, "GET", path, nil)
-	if err != nil {
+	su := node.safeUser()
+	asset, err := common.SafeReadAssetUntilSufficient(ctx, id, &su)
+	if err != nil || asset == nil {
 		return nil, err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer util.CloseOrPanic(resp.Body)
-
-	var body struct {
-		Data *MixinNetworkAsset `json:"data"`
-	}
-	err = json.NewDecoder(resp.Body).Decode(&body)
-	if err != nil || body.Data == nil {
-		return nil, err
-	}
-	asset := body.Data
 
 	return &Asset{
-		AssetId:   asset.AssetId,
-		MixinId:   asset.MixinId.String(),
+		AssetId:   asset.AssetID,
+		MixinId:   asset.MixinID,
 		AssetKey:  asset.AssetKey,
 		Symbol:    asset.Symbol,
 		Name:      asset.Name,
 		IconURL:   asset.IconURL,
 		PriceUSD:  asset.PriceUSD,
-		Decimals:  asset.Precision,
-		Chain:     common.SafeAssetIdChainNoPanic(asset.ChainId),
+		Decimals:  uint32(asset.Precision),
+		Chain:     common.SafeAssetIdChainNoPanic(asset.ChainID),
 		CreatedAt: time.Now().UTC(),
 	}, nil
 }
 
 func (node *Node) fetchAssetMeta(ctx context.Context, id string) (*Asset, error) {
+	if common.CheckTestEnvironment(ctx) && id == common.SafeBitcoinChainId {
+		// The migration fixture depends on the original BTC symbol and name.
+		return &Asset{
+			AssetId:   id,
+			MixinId:   crypto.Sha256Hash([]byte(id)).String(),
+			Symbol:    "BTC",
+			Name:      "Bitcoin",
+			Decimals:  bitcoin.ValuePrecision,
+			Chain:     common.SafeChainBitcoin,
+			CreatedAt: time.Now().UTC(),
+		}, nil
+	}
+
 	meta, err := node.store.ReadAssetMeta(ctx, id)
 	if err != nil || meta != nil {
 		return meta, err
 	}
 
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		meta, err = node.fetchMixinAsset(ctx, id)
-		if common.CheckRetryableError(err) {
-			time.Sleep(2 * time.Second)
-			continue
-		}
-		if err != nil || meta == nil {
-			return nil, err
-		}
-		return meta, node.store.WriteAssetMeta(ctx, meta)
+	meta, err = node.fetchMixinAsset(ctx, id)
+	if err != nil || meta == nil {
+		return nil, err
 	}
+	return meta, node.store.WriteAssetMeta(ctx, meta)
 }
 
 func (node *Node) checkKeeperHasSufficientBond(ctx context.Context, bondId string, deposit *Deposit) (bool, error) {

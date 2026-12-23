@@ -448,9 +448,9 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		panic(req.Role)
 	}
 	switch req.Curve {
-	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAMVM, common.CurveSecp256k1ECDSAPolygon:
+	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAPolygon:
 	default:
-		panic(req.Curve)
+		return node.failRequest(ctx, req, "")
 	}
 	rce := req.ExtraBytes()
 	ver, err := node.group.ReadKernelTransactionUntilSufficient(ctx, req.MixinHash.String())
@@ -482,6 +482,14 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		return node.failRequest(ctx, req, "")
 	}
 	if req.Amount.Cmp(plan.OperationPriceAmount) < 0 {
+		return node.failRequest(ctx, req, "")
+	}
+
+	existing, err := node.store.ReadSafeProposalByHolder(ctx, req.Holder)
+	if err != nil {
+		panic(err)
+	}
+	if existing != nil {
 		return node.failRequest(ctx, req, "")
 	}
 	safe, err := node.store.ReadSafe(ctx, req.Holder)
@@ -581,9 +589,9 @@ func (node *Node) processEthereumSafeApproveAccount(ctx context.Context, req *co
 		panic(req.Role)
 	}
 	switch req.Curve {
-	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAMVM, common.CurveSecp256k1ECDSAPolygon:
+	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAPolygon:
 	default:
-		panic(req.Curve)
+		return node.failRequest(ctx, req, "")
 	}
 	old, err := node.store.ReadSafe(ctx, req.Holder)
 	if err != nil {
