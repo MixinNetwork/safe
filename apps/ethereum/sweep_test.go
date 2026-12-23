@@ -90,6 +90,18 @@ func TestValidateSweepTransaction(t *testing.T) {
 			},
 		},
 		{
+			name: "negative value",
+			mutate: func(candidate *SafeTransaction, _ *SweepValidation) {
+				candidate.Value.SetInt64(-1)
+			},
+		},
+		{
+			name: "value exceeds uint256",
+			mutate: func(candidate *SafeTransaction, _ *SweepValidation) {
+				candidate.Value.Lsh(big.NewInt(1), 256)
+			},
+		},
+		{
 			name: "unbound transaction hash",
 			mutate: func(candidate *SafeTransaction, validation *SweepValidation) {
 				candidate.RequestHash = hex.EncodeToString(make([]byte, 32))
@@ -183,6 +195,8 @@ func TestValidateDirectSweepTransactions(t *testing.T) {
 		token     = "0x3333333333333333333333333333333333333333"
 		chainID   = int64(137)
 	)
+	maxValue := new(big.Int).Lsh(big.NewInt(1), 256)
+	maxValue.Sub(maxValue, big.NewInt(1))
 	tests := []struct {
 		name   string
 		typeID int
@@ -190,6 +204,7 @@ func TestValidateDirectSweepTransactions(t *testing.T) {
 		amount string
 	}{
 		{name: "native", typeID: TypeETHTx, token: EthereumEmptyAddress, amount: "100"},
+		{name: "maximum native value", typeID: TypeETHTx, token: EthereumEmptyAddress, amount: maxValue.String()},
 		{name: "ERC20", typeID: TypeERC20Tx, token: token, amount: "200"},
 	}
 	for _, test := range tests {
