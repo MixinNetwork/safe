@@ -496,6 +496,13 @@ func (node *Node) processBitcoinSafeProposeAccount(ctx context.Context, req *com
 	if err != nil {
 		return node.failRequest(ctx, req, "")
 	}
+	existed, err := node.store.CheckHolderUsed(ctx, req.Holder, req.Curve, arp.Observer)
+	logger.Printf("store.CheckHolderUsed(%s, %d, %s) => %t %v", req.Holder, req.Curve, arp.Observer, existed, err)
+	if err != nil {
+		panic(err)
+	} else if existed {
+		return node.failRequest(ctx, req, "")
+	}
 	chain := common.SafeCurveChain(req.Curve)
 
 	plan, err := node.store.ReadLatestOperationParams(ctx, chain, req.CreatedAt)
@@ -509,6 +516,12 @@ func (node *Node) processBitcoinSafeProposeAccount(ctx context.Context, req *com
 		return node.failRequest(ctx, req, "")
 	}
 	if req.Amount.Cmp(plan.OperationPriceAmount) < 0 {
+		return node.failRequest(ctx, req, "")
+	}
+	existing, err := node.store.ReadSafeProposalByHolder(ctx, req.Holder)
+	if err != nil {
+		panic(fmt.Errorf("store.ReadSafeProposalByHolder(%s) => %v", req.Holder, err))
+	} else if existing != nil {
 		return node.failRequest(ctx, req, "")
 	}
 	safe, err := node.store.ReadSafe(ctx, req.Holder)
@@ -536,7 +549,7 @@ func (node *Node) processBitcoinSafeProposeAccount(ctx context.Context, req *com
 		panic(fmt.Errorf("store.AssignSignerAndObserverToHolder(%v) => %v %s", req, arp, observer))
 	}
 	if !common.CheckUnique(req.Holder, signer, observer) {
-		return node.refundAndFailRequest(ctx, req, arp.Receivers, int(arp.Threshold))
+		panic(fmt.Errorf("common.CheckUnique(%s, %s, %s)", req.Holder, signer, observer))
 	}
 	path := bitcoinDefaultDerivationPath()
 

@@ -125,7 +125,7 @@ func TestEthereumContractCallsHonorContext(t *testing.T) {
 			return err
 		}},
 		{"safe last transaction", "safeLastTxTime", func(ctx context.Context, rpc string) error {
-			_, err := GetSafeLastTxTime(ctx, 1, rpc, securityTestSafe)
+			_, err := GetSafeLastTxTime(ctx, 1, rpc, securityTestSafe, 42)
 			return err
 		}},
 		{"safe nonce", "nonce", func(ctx context.Context, rpc string) error {

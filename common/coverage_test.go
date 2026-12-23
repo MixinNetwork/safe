@@ -248,6 +248,10 @@ func TestCoverageOperationValidation(t *testing.T) {
 		_, err := DecodeOperation(valid[:i])
 		require.Error(t, err)
 	}
+	nilID := append([]byte(nil), valid...)
+	copy(nilID[:16], uuid.Nil.Bytes())
+	_, err := DecodeOperation(nilID)
+	require.Error(t, err)
 }
 
 func TestCoverageRequestValidation(t *testing.T) {
@@ -343,6 +347,7 @@ func TestCoverageRequestValidation(t *testing.T) {
 		{0, 1, 0, 1},
 		{0, 1, 2, 1},
 		append([]byte{0, 1, 1, 1}, receiver.Bytes()[:15]...),
+		append([]byte{0, 1, 1, 1}, uuid.Nil.Bytes()...),
 		append(append([]byte(nil), extra...), 1),
 		append(append([]byte(nil), extra...), make([]byte, 33)...),
 	}

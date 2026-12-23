@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MixinNetwork/bot-api-go-client/v4"
 	"github.com/MixinNetwork/mixin/crypto"
 	"github.com/MixinNetwork/safe/apps/bitcoin"
 	"github.com/MixinNetwork/safe/apps/ethereum"
@@ -41,11 +40,8 @@ func ObserverBootCmd(c *cli.Context) error {
 	ctx := c.Context
 
 	version := c.App.Metadata["VERSION"].(string)
-	ua := fmt.Sprintf("Mixin Safe Observer (%s)", version)
-	resty := mixin.GetRestyClient()
-	resty.SetTimeout(time.Second * 30)
-	resty.SetHeader("User-Agent", ua)
-	bot.SetUserAgent(ua)
+	mixin.GetRestyClient().SetTimeout(time.Second * 30)
+	util.SetMixinUserAgent("Observer", version)
 
 	mc, err := config.ReadConfiguration(c.String("config"), "observer")
 	if err != nil {

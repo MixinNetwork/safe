@@ -125,8 +125,11 @@ func TestCoveragePropertiesRequestsNetworkAndKeys(t *testing.T) {
 	require.Nil(t, readAsset)
 	require.Error(t, s.WriteAssetMeta(ctx, asset))
 
-	signerReq := coverageKeyRequest(common.RequestRoleSigner, time.Now().Add(-2*time.Hour))
-	observerReq := coverageKeyRequest(common.RequestRoleObserver, time.Now().Add(-2*time.Hour))
+	accountReq := coverageRequest(common.ActionBitcoinSafeProposeAccount)
+	accountReq.Holder = "account-holder"
+	keyCreatedAt := accountReq.CreatedAt.Add(-2 * time.Hour)
+	signerReq := coverageKeyRequest(common.RequestRoleSigner, keyCreatedAt)
+	observerReq := coverageKeyRequest(common.RequestRoleObserver, keyCreatedAt)
 	require.NoError(t, s.WriteRequestIfNotExist(ctx, signerReq))
 	require.NoError(t, s.WriteRequestIfNotExist(ctx, observerReq))
 	require.NoError(t, s.WriteKeyFromRequest(ctx, signerReq, common.RequestRoleSigner, []byte("signer-extra"), common.RequestFlagNone))
@@ -134,12 +137,16 @@ func TestCoveragePropertiesRequestsNetworkAndKeys(t *testing.T) {
 	key, err := s.ReadKey(ctx, signerReq.Holder)
 	require.NoError(t, err)
 	require.Equal(t, signerReq.Holder, key.Public)
+	used, err := s.CheckHolderUsed(ctx, signerReq.Holder, accountReq.Curve, "")
+	require.NoError(t, err)
+	require.True(t, used)
+	used, err = s.CheckHolderUsed(ctx, "missing-key", accountReq.Curve, "")
+	require.NoError(t, err)
+	require.False(t, used)
 	count, err := s.CountSpareKeys(ctx, common.CurveSecp256k1ECDSABitcoin, common.RequestFlagNone, common.RequestRoleSigner)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 
-	accountReq := coverageRequest(common.ActionBitcoinSafeProposeAccount)
-	accountReq.Holder = "account-holder"
 	signer, observer, err := s.AssignSignerAndObserverToHolder(ctx, accountReq, time.Hour, "")
 	require.NoError(t, err)
 	require.Equal(t, signerReq.Holder, signer)
@@ -181,6 +188,20 @@ func TestCoverageSafesBitcoinAndEthereumDeposits(t *testing.T) {
 	readProposal, err = s.ReadSafeProposalByAddress(ctx, proposal.Address)
 	require.NoError(t, err)
 	require.Equal(t, proposal.RequestId, readProposal.RequestId)
+	readProposal, err = s.ReadSafeProposalByHolder(ctx, proposal.Holder)
+	require.NoError(t, err)
+	require.Equal(t, proposal.RequestId, readProposal.RequestId)
+	dupProposalReq := coverageRequest(common.ActionEthereumSafeProposeAccount)
+	require.NoError(t, s.WriteRequestIfNotExist(ctx, dupProposalReq))
+	dupProposal := &SafeProposal{
+		RequestId: dupProposalReq.Id, Chain: common.SafeChainEthereum, Holder: proposal.Holder, Signer: "proposal-signer-2", Observer: "proposal-observer-2",
+		Timelock: time.Hour, Path: "00000000", Address: "proposal-address-2", Extra: []byte("extra-2"), Receivers: []string{"one"}, Threshold: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.Error(t, s.WriteSafeProposalWithRequest(ctx, dupProposal, nil, dupProposalReq))
+	readProposal, err = s.ReadSafeProposalByHolder(ctx, "missing")
+	require.NoError(t, err)
+	require.Nil(t, readProposal)
 	readProposal, err = s.ReadSafeProposal(ctx, "missing")
 	require.NoError(t, err)
 	require.Nil(t, readProposal)

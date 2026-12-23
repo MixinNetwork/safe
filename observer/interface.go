@@ -17,7 +17,6 @@ type Configuration struct {
 	AssetId                     string      `toml:"asset-id"`
 	CustomKeyPriceAssetId       string      `toml:"custom-key-price-asset-id"`
 	CustomKeyPriceAmount        string      `toml:"custom-key-price-amount"`
-	MixinMessengerAPI           string      `toml:"mixin-messenger-api"`
 	MixinRPC                    string      `toml:"mixin-rpc"`
 	BitcoinRPC                  string      `toml:"bitcoin-rpc"`
 	LitecoinRPC                 string      `toml:"litecoin-rpc"`

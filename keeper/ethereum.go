@@ -108,11 +108,6 @@ func (node *Node) processEthereumSafeCloseAccountByInheritance(ctx context.Conte
 	}
 
 	rpc, _ := node.ethereumParams(safe.Chain)
-	latestTxTime, err := ethereum.GetSafeLastTxTime(ctx, t.ChainID, rpc, safe.Address)
-	logger.Printf("ethereum.GetSafeLastTxTime(%s) => %v %v", safe.Address, latestTxTime, err)
-	if err != nil {
-		panic(err)
-	}
 	info, err := node.store.ReadLatestNetworkInfo(ctx, safe.Chain, req.CreatedAt)
 	logger.Printf("store.ReadLatestNetworkInfo(%d) => %v %v", safe.Chain, info, err)
 	if err != nil {
@@ -120,6 +115,11 @@ func (node *Node) processEthereumSafeCloseAccountByInheritance(ctx context.Conte
 	}
 	if info == nil {
 		return node.failRequest(ctx, req, "")
+	}
+	latestTxTime, err := ethereum.GetSafeLastTxTime(ctx, t.ChainID, rpc, safe.Address, int64(info.Height))
+	logger.Printf("ethereum.GetSafeLastTxTime(%s, %d) => %v %v", safe.Address, info.Height, latestTxTime, err)
+	if err != nil {
+		panic(err)
 	}
 	latest, err := ethereum.RPCGetBlock(ctx, rpc, info.Hash)
 	logger.Printf("ethereum.RPCGetBlock(%s %s) => %v %v", rpc, info.Hash, latest, err)
@@ -228,11 +228,6 @@ func (node *Node) processEthereumSafeCloseAccount(ctx context.Context, req *comm
 
 	rpc, _ := node.ethereumParams(safe.Chain)
 	chainId := ethereum.GetEvmChainID(int64(safe.Chain))
-	latestTxTime, err := ethereum.GetSafeLastTxTime(ctx, chainId, rpc, safe.Address)
-	logger.Printf("ethereum.GetSafeLastTxTime(%s) => %v %v", safe.Address, latestTxTime, err)
-	if err != nil {
-		panic(err)
-	}
 	info, err := node.store.ReadLatestNetworkInfo(ctx, safe.Chain, req.CreatedAt)
 	logger.Printf("store.ReadLatestNetworkInfo(%d) => %v %v", safe.Chain, info, err)
 	if err != nil {
@@ -240,6 +235,11 @@ func (node *Node) processEthereumSafeCloseAccount(ctx context.Context, req *comm
 	}
 	if info == nil {
 		return node.failRequest(ctx, req, "")
+	}
+	latestTxTime, err := ethereum.GetSafeLastTxTime(ctx, chainId, rpc, safe.Address, int64(info.Height))
+	logger.Printf("ethereum.GetSafeLastTxTime(%s, %d) => %v %v", safe.Address, info.Height, latestTxTime, err)
+	if err != nil {
+		panic(err)
 	}
 	latest, err := ethereum.RPCGetBlock(ctx, rpc, info.Hash)
 	logger.Printf("ethereum.RPCGetBlock(%s %s) => %v %v", rpc, info.Hash, latest, err)
@@ -448,9 +448,9 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		panic(req.Role)
 	}
 	switch req.Curve {
-	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAMVM, common.CurveSecp256k1ECDSAPolygon:
+	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAPolygon:
 	default:
-		panic(req.Curve)
+		return node.failRequest(ctx, req, "")
 	}
 	rce := req.ExtraBytes()
 	ver, err := node.group.ReadKernelTransactionUntilSufficient(ctx, req.MixinHash.String())
@@ -469,6 +469,13 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 	if err != nil {
 		return node.failRequest(ctx, req, "")
 	}
+	existed, err := node.store.CheckHolderUsed(ctx, req.Holder, req.Curve, arp.Observer)
+	logger.Printf("store.CheckHolderUsed(%s, %d, %s) => %t %v", req.Holder, req.Curve, arp.Observer, existed, err)
+	if err != nil {
+		panic(err)
+	} else if existed {
+		return node.failRequest(ctx, req, "")
+	}
 	chain := common.SafeCurveChain(req.Curve)
 
 	plan, err := node.store.ReadLatestOperationParams(ctx, chain, req.CreatedAt)
@@ -482,6 +489,13 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		return node.failRequest(ctx, req, "")
 	}
 	if req.Amount.Cmp(plan.OperationPriceAmount) < 0 {
+		return node.failRequest(ctx, req, "")
+	}
+
+	existing, err := node.store.ReadSafeProposalByHolder(ctx, req.Holder)
+	if err != nil {
+		panic(fmt.Errorf("store.ReadSafeProposalByHolder(%s) => %v", req.Holder, err))
+	} else if existing != nil {
 		return node.failRequest(ctx, req, "")
 	}
 	safe, err := node.store.ReadSafe(ctx, req.Holder)
@@ -509,7 +523,7 @@ func (node *Node) processEthereumSafeProposeAccount(ctx context.Context, req *co
 		panic(fmt.Errorf("store.AssignSignerAndObserverToHolder(%v) => %v %s", req, arp, observer))
 	}
 	if !common.CheckUnique(req.Holder, signer, observer) {
-		return node.refundAndFailRequest(ctx, req, arp.Receivers, int(arp.Threshold))
+		panic(fmt.Errorf("common.CheckUnique(%s, %s, %s)", req.Holder, signer, observer))
 	}
 
 	rpc, assetId := node.ethereumParams(chain)
@@ -581,9 +595,9 @@ func (node *Node) processEthereumSafeApproveAccount(ctx context.Context, req *co
 		panic(req.Role)
 	}
 	switch req.Curve {
-	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAMVM, common.CurveSecp256k1ECDSAPolygon:
+	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAPolygon:
 	default:
-		panic(req.Curve)
+		return node.failRequest(ctx, req, "")
 	}
 	old, err := node.store.ReadSafe(ctx, req.Holder)
 	if err != nil {
@@ -960,10 +974,9 @@ func (node *Node) processEthereumSafeProposeTransaction(ctx context.Context, req
 		if err != nil {
 			panic(fmt.Errorf("ethereum.RPCGetBlock(%s %s) => %v %v", rpc, info.Hash, latest, err))
 		}
-		// FIXME no info height used yet
-		latestTxTime, err := ethereum.GetSafeLastTxTime(ctx, chainId, rpc, safe.Address)
+		latestTxTime, err := ethereum.GetSafeLastTxTime(ctx, chainId, rpc, safe.Address, int64(info.Height))
 		if err != nil {
-			panic(fmt.Errorf("ethereum.GetSafeLastTxTime(%s %s) => %v %v", rpc, safe.Address, latestTxTime, err))
+			panic(fmt.Errorf("ethereum.GetSafeLastTxTime(%s %s %d) => %v %v", rpc, safe.Address, info.Height, latestTxTime, err))
 		}
 		if latestTxTime.Add(safe.Timelock + 1*time.Hour).After(latest.Time) {
 			logger.Printf("safe %s is locked", safe.Address)

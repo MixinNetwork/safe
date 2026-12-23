@@ -16,7 +16,6 @@ type Configuration struct {
 	ObserverAssetId             string             `toml:"observer-asset-id"`
 	ObserverPublicKey           string             `toml:"observer-public-key"`
 	ObserverUserId              string             `toml:"observer-user-id"`
-	MixinMessengerAPI           string             `toml:"mixin-messenger-api"`
 	MixinRPC                    string             `toml:"mixin-rpc"`
 	BitcoinRPC                  string             `toml:"bitcoin-rpc"`
 	LitecoinRPC                 string             `toml:"litecoin-rpc"`

@@ -9,12 +9,14 @@ import (
 	"testing"
 	"time"
 
+	mixincrypto "github.com/MixinNetwork/mixin/crypto"
 	"github.com/MixinNetwork/mixin/logger"
 	"github.com/MixinNetwork/safe/apps/bitcoin"
 	"github.com/MixinNetwork/safe/apps/ethereum"
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/common/abi"
 	"github.com/MixinNetwork/safe/keeper"
+	"github.com/MixinNetwork/safe/util"
 	"github.com/btcsuite/btcd/btcec/v2"
 	ec "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
@@ -32,6 +34,10 @@ const (
 	testPolygonBondAssetId      = "728ed44b-a751-3b49-81e0-003815c8184c"
 	testReceiverAddress         = "0x9d04735aaEB73535672200950fA77C2dFC86eB21"
 )
+
+func init() {
+	util.SetTestUserAgent("Observer")
+}
 
 func TestObserverConfiguration(t *testing.T) {
 	f, err := os.ReadFile("../config/example.toml")
@@ -104,15 +110,26 @@ func TestObserverMigrateBondAsset(t *testing.T) {
 	ctx = common.EnableTestEnvironment(ctx)
 	require := require.New(t)
 
-	root, err := os.MkdirTemp("", "safe-observer-test")
-	require.Nil(err)
-	node := testBuildNode(ctx, require, root)
+	node := testBuildNode(ctx, require, t.TempDir())
 	require.NotNil(node)
+	t.Cleanup(func() { require.NoError(node.store.Close()) })
+	t.Cleanup(func() { require.NoError(node.keeperStore.Close()) })
 
 	holder := testPublicKey(testBitcoinKeyHolderPrivate)
 	_, assetId, _ := node.bitcoinParams(common.SafeChainBitcoin)
+	// Both bond addresses depend on the Bitcoin symbol and name at migration time.
+	require.NoError(node.store.WriteAssetMeta(ctx, &Asset{
+		AssetId:   assetId,
+		MixinId:   mixincrypto.Sha256Hash([]byte(assetId)).String(),
+		Symbol:    "BTC",
+		Name:      "Bitcoin",
+		Decimals:  bitcoin.ValuePrecision,
+		Chain:     common.SafeChainBitcoin,
+		CreatedAt: time.Now().UTC(),
+	}))
 	asset, err := node.fetchAssetMeta(ctx, assetId)
-	require.Nil(err)
+	require.NoError(err)
+	require.NotNil(asset)
 
 	bond := getMVMFactoryAssetAddress(assetId, asset.Symbol, asset.Name, holder)
 	bondId := ethereum.GenerateAssetId(testChainMVM, strings.ToLower(bond.Hex()))

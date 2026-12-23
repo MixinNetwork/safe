@@ -42,6 +42,7 @@ func CheckRetryableError(err error) bool {
 	case strings.Contains(es, "broken pipe"):
 	case strings.Contains(es, "i/o timeout"):
 	case strings.Contains(es, "connection timed out"):
+	case strings.Contains(es, "operation timed out"):
 	case strings.Contains(es, "failure in name resolution"):
 	case strings.Contains(es, "server misbehaving"):
 	case strings.Contains(es, "Client.Timeout exceeded"):
