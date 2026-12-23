@@ -34,6 +34,7 @@ func TestObserverCheckAccountApprovalPayment(t *testing.T) {
 		RequestHash: mcrypto.Sha256Hash([]byte("guard-tx")).String(),
 	}
 	extra := gs.Marshal()
+	payload := []byte(common.Base91Encode(extra))
 
 	oldAsset := uuid.Must(uuid.NewV4()).String()
 	newAsset := uuid.Must(uuid.NewV4()).String()
@@ -76,11 +77,11 @@ func TestObserverCheckAccountApprovalPayment(t *testing.T) {
 		UpdatedAt: now,
 	}
 
-	// Missing proposal returns an error for both checkAccountApprovalPayment and keeperSaveAccountProposal.
+	// Ignore an unmatched payment, but require a proposal when saving a keeper response.
 	op := &common.Operation{Type: common.ActionEthereumSafeApproveAccount, Curve: common.CurveSecp256k1ECDSAPolygon}
 	snap := &mixin.SafeSnapshot{AssetID: oldAsset, Amount: decimal.RequireFromString("1.50000000")}
-	valid, err := node.checkAccountApprovalPayment(ctx, op, snap, extra)
-	require.ErrorContains(t, err, "missing proposal")
+	valid, err := node.checkAccountApprovalPayment(ctx, op, snap, payload)
+	require.NoError(t, err)
 	require.False(t, valid)
 	err = node.keeperSaveAccountProposal(ctx, common.SafeChainPolygon, extra, now)
 	require.ErrorContains(t, err, "missing proposal")
@@ -116,29 +117,36 @@ func TestObserverCheckAccountApprovalPayment(t *testing.T) {
 	}, paramsReq))
 
 	// Original proposal payment passes even after fee/asset changed.
-	valid, err = node.checkAccountApprovalPayment(ctx, op, snap, extra)
+	valid, err = node.checkAccountApprovalPayment(ctx, op, snap, payload)
 	require.NoError(t, err)
 	require.True(t, valid)
 
+	// Malformed Base91 and truncated account data are ignored.
+	for _, invalid := range []string{"invalid base91", common.Base91Encode(extra[:31])} {
+		valid, err := node.checkAccountApprovalPayment(ctx, op, snap, []byte(invalid))
+		require.NoError(t, err)
+		require.False(t, valid)
+	}
+
 	// Wrong asset or wrong amount is rejected.
-	valid, err = node.checkAccountApprovalPayment(ctx, op, &mixin.SafeSnapshot{AssetID: newAsset, Amount: oldAmount}, extra)
+	valid, err = node.checkAccountApprovalPayment(ctx, op, &mixin.SafeSnapshot{AssetID: newAsset, Amount: oldAmount}, payload)
 	require.NoError(t, err)
 	require.False(t, valid)
-	valid, err = node.checkAccountApprovalPayment(ctx, op, &mixin.SafeSnapshot{AssetID: oldAsset, Amount: decimal.RequireFromString("1.4")}, extra)
+	valid, err = node.checkAccountApprovalPayment(ctx, op, &mixin.SafeSnapshot{AssetID: oldAsset, Amount: decimal.RequireFromString("1.4")}, payload)
 	require.NoError(t, err)
 	require.False(t, valid)
 
 	// Mismatched action/curve is rejected.
 	valid, err = node.checkAccountApprovalPayment(ctx, &common.Operation{
 		Type: common.ActionBitcoinSafeApproveAccount, Curve: common.CurveSecp256k1ECDSAPolygon,
-	}, snap, extra)
+	}, snap, payload)
 	require.NoError(t, err)
 	require.False(t, valid)
 
 	// Mismatched stored extra (different timelock for the same address) is rejected.
 	other := *gs
 	other.Sequence++
-	valid, err = node.checkAccountApprovalPayment(ctx, op, snap, other.Marshal())
+	valid, err = node.checkAccountApprovalPayment(ctx, op, snap, []byte(common.Base91Encode(other.Marshal())))
 	require.NoError(t, err)
 	require.False(t, valid)
 }
