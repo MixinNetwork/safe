@@ -132,7 +132,10 @@ func deploySafeProxy(ctx context.Context, conn *ethclient.Client, factory *abi.P
 	return WaitMinedSuccess(ctx, conn, t)
 }
 
-func GetSafeLastTxTime(ctx context.Context, chainId int64, rpc, address string) (time.Time, error) {
+func GetSafeLastTxTime(ctx context.Context, chainId int64, rpc, address string, height int64) (time.Time, error) {
+	if height < 0 {
+		return time.Time{}, fmt.Errorf("invalid block height %d", height)
+	}
 	guardAddress, err := GetSafeAccountGuard(ctx, chainId, rpc, address)
 	if err != nil {
 		return time.Time{}, err
@@ -148,8 +151,20 @@ func GetSafeLastTxTime(ctx context.Context, chainId int64, rpc, address string) 
 	}
 	defer conn.Close()
 
+	opt := &bind.CallOpts{Context: ctx}
+	if height > 0 {
+		now, err := conn.BlockNumber(ctx)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if now < uint64(height) {
+			return time.Time{}, fmt.Errorf("block height %d exceeds node height %d", height, now)
+		}
+		opt.BlockNumber = big.NewInt(height)
+	}
+
 	addr := common.HexToAddress(address)
-	timestamp, err := abi.SafeLastTxTime(&bind.CallOpts{Context: ctx}, addr)
+	timestamp, err := abi.SafeLastTxTime(opt, addr)
 	if err != nil {
 		return time.Time{}, err
 	}

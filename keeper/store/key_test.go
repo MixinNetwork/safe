@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -32,6 +33,21 @@ func TestAssignKeysUsesRequestTimeForMaturity(t *testing.T) {
 
 	req.CreatedAt = createdAt.Add(maturity + time.Nanosecond)
 	signer, observer, err := s.AssignSignerAndObserverToHolder(ctx, req, maturity, "")
+	require.NoError(t, err)
+	require.Equal(t, publics[0], signer)
+	require.Equal(t, publics[1], observer)
+
+	ethReq := *req
+	ethReq.Action = common.ActionEthereumSafeProposeAccount
+	ethReq.Curve = common.CurveSecp256k1ECDSAEthereum
+	conflict := fmt.Sprintf("AssignSignerAndObserverToHolder(%s) => %s %s", req.Holder, signer, observer)
+	require.PanicsWithError(t, conflict, func() {
+		s.AssignSignerAndObserverToHolder(ctx, &ethReq, maturity, "")
+	})
+
+	// Litecoin uses the same normalized curve and must still get the original pair.
+	req.Curve = common.CurveSecp256k1ECDSALitecoin
+	signer, observer, err = s.AssignSignerAndObserverToHolder(ctx, req, maturity, "")
 	require.NoError(t, err)
 	require.Equal(t, publics[0], signer)
 	require.Equal(t, publics[1], observer)

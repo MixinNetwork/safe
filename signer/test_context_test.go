@@ -127,3 +127,59 @@ func TestWaitOperationHonorsCancellation(t *testing.T) {
 		t.Fatal("operation wait ignored cancellation")
 	}
 }
+
+func TestPrepareKeysDoesNotQueueKeygen(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(context.Context, *require.Assertions, []*Node) string
+	}{
+		{
+			name: "cmp",
+			prepare: func(ctx context.Context, req *require.Assertions, nodes []*Node) string {
+				pub, _ := TestCMPPrepareKeys(ctx, req, nodes, common.CurveSecp256k1ECDSABitcoin)
+				return pub
+			},
+		},
+		{
+			name: "frost",
+			prepare: func(ctx context.Context, req *require.Assertions, nodes []*Node) string {
+				return TestFROSTPrepareKeys(ctx, req, nodes, CurveEdwards25519Mixin)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := require.New(t)
+			ctx, nodes, _ := TestPrepare(t)
+			pub := tc.prepare(ctx, req, nodes)
+			sid := common.UniqueId("prepare", pub)
+
+			// Wait past one 100ms worker polling interval to ensure background loops
+			// never pick up the pre-seeded session.
+			time.Sleep(200 * time.Millisecond)
+
+			for _, node := range nodes {
+				session, err := node.store.ReadSession(ctx, sid)
+				req.NoError(err)
+				req.NotNil(session)
+				req.Equal(byte(common.RequestStateDone), session.State)
+
+				prepared, err := node.store.ListPreparedSessions(ctx, 10)
+				req.NoError(err)
+				req.Empty(prepared)
+
+				pending, err := node.store.ListPendingSessions(ctx, 10)
+				req.NoError(err)
+				req.Empty(pending)
+
+				unbackuped, err := node.store.ListUnbackupedKeys(ctx, 10)
+				req.NoError(err)
+				req.Empty(unbackuped)
+
+				node.mutex.Lock()
+				_, queued := node.operations[sid]
+				node.mutex.Unlock()
+				req.False(queued)
+			}
+		})
+	}
+}

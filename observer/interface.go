@@ -7,18 +7,16 @@ import (
 )
 
 type Configuration struct {
-	KeeperAppId           string `toml:"keeper-app-id"`
-	StoreDir              string `toml:"store-dir"`
-	PrivateKey            string `toml:"private-key"`
-	Timestamp             int64  `toml:"timestamp"`
-	KeeperStoreDir        string `toml:"keeper-store-dir"`
-	MonitorConversationId string `toml:"monitor-conversation-id"`
-	KeeperPublicKey       string `toml:"keeper-public-key"`
-	AssetId               string `toml:"asset-id"`
-	CustomKeyPriceAssetId string `toml:"custom-key-price-asset-id"`
-	CustomKeyPriceAmount  string `toml:"custom-key-price-amount"`
-	// Deprecated: Asset lookups now use the Mixin Bot SDK default API host.
-	MixinMessengerAPI           string      `toml:"mixin-messenger-api"`
+	KeeperAppId                 string      `toml:"keeper-app-id"`
+	StoreDir                    string      `toml:"store-dir"`
+	PrivateKey                  string      `toml:"private-key"`
+	Timestamp                   int64       `toml:"timestamp"`
+	KeeperStoreDir              string      `toml:"keeper-store-dir"`
+	MonitorConversationId       string      `toml:"monitor-conversation-id"`
+	KeeperPublicKey             string      `toml:"keeper-public-key"`
+	AssetId                     string      `toml:"asset-id"`
+	CustomKeyPriceAssetId       string      `toml:"custom-key-price-asset-id"`
+	CustomKeyPriceAmount        string      `toml:"custom-key-price-amount"`
 	MixinRPC                    string      `toml:"mixin-rpc"`
 	BitcoinRPC                  string      `toml:"bitcoin-rpc"`
 	LitecoinRPC                 string      `toml:"litecoin-rpc"`

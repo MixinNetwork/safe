@@ -98,8 +98,9 @@ func (s *SQLite3Store) ReadSafeProposal(ctx context.Context, requestId string) (
 }
 
 func (s *SQLite3Store) ReadSafeProposalByHolder(ctx context.Context, holder string) (*SafeProposal, error) {
-	query := fmt.Sprintf("SELECT %s FROM safe_proposals WHERE holder=? LIMIT 1", strings.Join(safeProposalCols, ","))
-	return safeProposalFromRow(s.db.QueryRowContext(ctx, query, holder))
+	query := fmt.Sprintf("SELECT %s FROM safe_proposals WHERE holder=?", strings.Join(safeProposalCols, ","))
+	row := s.db.QueryRowContext(ctx, query, holder)
+	return safeProposalFromRow(row)
 }
 
 func (s *SQLite3Store) ReadSafeProposalByAddress(ctx context.Context, addr string) (*SafeProposal, error) {

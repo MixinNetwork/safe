@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS safe_proposals (
 CREATE UNIQUE INDEX IF NOT EXISTS safe_proposals_by_signer ON safe_proposals(signer);
 CREATE UNIQUE INDEX IF NOT EXISTS safe_proposals_by_observer ON safe_proposals(observer);
 CREATE UNIQUE INDEX IF NOT EXISTS safe_proposals_by_address ON safe_proposals(address);
-CREATE INDEX IF NOT EXISTS safe_proposals_by_holder ON safe_proposals(holder);
+CREATE UNIQUE INDEX IF NOT EXISTS safe_proposals_by_holder ON safe_proposals(holder);
 
 
 

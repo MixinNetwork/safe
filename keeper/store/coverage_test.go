@@ -137,6 +137,12 @@ func TestCoveragePropertiesRequestsNetworkAndKeys(t *testing.T) {
 	key, err := s.ReadKey(ctx, signerReq.Holder)
 	require.NoError(t, err)
 	require.Equal(t, signerReq.Holder, key.Public)
+	used, err := s.CheckHolderUsed(ctx, signerReq.Holder, accountReq.Curve, "")
+	require.NoError(t, err)
+	require.True(t, used)
+	used, err = s.CheckHolderUsed(ctx, "missing-key", accountReq.Curve, "")
+	require.NoError(t, err)
+	require.False(t, used)
 	count, err := s.CountSpareKeys(ctx, common.CurveSecp256k1ECDSABitcoin, common.RequestFlagNone, common.RequestRoleSigner)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
@@ -182,6 +188,20 @@ func TestCoverageSafesBitcoinAndEthereumDeposits(t *testing.T) {
 	readProposal, err = s.ReadSafeProposalByAddress(ctx, proposal.Address)
 	require.NoError(t, err)
 	require.Equal(t, proposal.RequestId, readProposal.RequestId)
+	readProposal, err = s.ReadSafeProposalByHolder(ctx, proposal.Holder)
+	require.NoError(t, err)
+	require.Equal(t, proposal.RequestId, readProposal.RequestId)
+	dupProposalReq := coverageRequest(common.ActionEthereumSafeProposeAccount)
+	require.NoError(t, s.WriteRequestIfNotExist(ctx, dupProposalReq))
+	dupProposal := &SafeProposal{
+		RequestId: dupProposalReq.Id, Chain: common.SafeChainEthereum, Holder: proposal.Holder, Signer: "proposal-signer-2", Observer: "proposal-observer-2",
+		Timelock: time.Hour, Path: "00000000", Address: "proposal-address-2", Extra: []byte("extra-2"), Receivers: []string{"one"}, Threshold: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.Error(t, s.WriteSafeProposalWithRequest(ctx, dupProposal, nil, dupProposalReq))
+	readProposal, err = s.ReadSafeProposalByHolder(ctx, "missing")
+	require.NoError(t, err)
+	require.Nil(t, readProposal)
 	readProposal, err = s.ReadSafeProposal(ctx, "missing")
 	require.NoError(t, err)
 	require.Nil(t, readProposal)

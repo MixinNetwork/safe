@@ -40,6 +40,9 @@ func ValidateSweepTransaction(tx *SafeTransaction, expected SweepValidation) ([]
 	if tx.Value == nil || tx.SafeTxGas == nil || tx.BaseGas == nil || tx.GasPrice == nil {
 		return nil, fmt.Errorf("invalid nil sweep transaction fields")
 	}
+	if tx.Value.Sign() < 0 || tx.Value.BitLen() > 256 {
+		return nil, fmt.Errorf("sweep transaction value outside uint256 range")
+	}
 	if tx.SafeTxGas.Sign() != 0 || tx.BaseGas.Sign() != 0 || tx.GasPrice.Sign() != 0 ||
 		tx.GasToken != (ethcommon.Address{}) || tx.RefundReceiver != (ethcommon.Address{}) {
 		return nil, fmt.Errorf("invalid sweep gas or refund fields")

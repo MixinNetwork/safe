@@ -261,7 +261,7 @@ func (node *Node) processKeyAdd(ctx context.Context, req *common.Request) ([]*mt
 		if err != nil {
 			return node.failRequest(ctx, req, "")
 		}
-	case common.CurveSecp256k1ECDSAEthereum, common.CurveSecp256k1ECDSAMVM, common.CurveSecp256k1ECDSAPolygon:
+	case common.CurveSecp256k1ECDSAEthereum:
 		err = ethereum.VerifyHolderKey(req.Holder)
 		logger.Printf("ethereum.VerifyHolderKey(%s, %x) => %v", req.Holder, chainCode, err)
 		if err != nil {

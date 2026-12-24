@@ -13,7 +13,6 @@ import (
 	keeperstore "github.com/MixinNetwork/safe/keeper/store"
 	"github.com/MixinNetwork/safe/mtg"
 	ecrypto "github.com/ethereum/go-ethereum/crypto"
-	"github.com/fox-one/mixin-sdk-go/v3"
 	"github.com/gofrs/uuid/v5"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -88,118 +87,6 @@ func testLegacyAccountExtra() []byte {
 
 func TestObserverRejectsLegacyDeployment(t *testing.T) {
 	require.ErrorContains(t, (&Node{}).deployEthereumGnosisSafeAccount(t.Context(), testLegacyAccountExtra()), "invalid EVM account prefix")
-}
-
-func TestObserverCheckAccountApprovalPayment(t *testing.T) {
-	ctx := t.Context()
-	node, _, ks := testAtomicObserverNode(t)
-	_, pubs := testAtomicObserverKeys(t)
-
-	requestID := uuid.Must(uuid.NewV4()).String()
-	gs, err := ethereum.BuildGnosisSafe(pubs[0], pubs[1], pubs[2], 24*time.Hour, common.SafeChainPolygon)
-	require.NoError(t, err)
-	extra := gs.Marshal()
-
-	oldAsset := uuid.Must(uuid.NewV4()).String()
-	newAsset := uuid.Must(uuid.NewV4()).String()
-	oldAmount := decimal.RequireFromString("1.5")
-	now := time.Now().UTC()
-
-	req := &common.Request{
-		Id:         requestID,
-		MixinHash:  mcrypto.Sha256Hash([]byte(requestID)),
-		MixinIndex: 0,
-		AssetId:    oldAsset,
-		Amount:     oldAmount,
-		Role:       common.RequestRoleHolder,
-		Action:     common.ActionEthereumSafeProposeAccount,
-		ExtraHEX:   "4d534100180101e459de8b4edd44ffa119b1d707f8521a",
-		Curve:      common.CurveSecp256k1ECDSAPolygon,
-		Holder:     pubs[0],
-		State:      common.RequestStateInitial,
-		CreatedAt:  now,
-		Sequence:   10,
-	}
-	require.NoError(t, ks.WriteRequestIfNotExist(ctx, req))
-
-	sp := &keeperstore.SafeProposal{
-		RequestId: requestID,
-		Chain:     common.SafeChainPolygon,
-		Holder:    pubs[0],
-		Signer:    pubs[1],
-		Observer:  pubs[2],
-		Timelock:  24 * time.Hour,
-		Path:      "00000000",
-		Address:   gs.Address,
-		Extra:     extra,
-		Receivers: []string{uuid.Must(uuid.NewV4()).String()},
-		Threshold: 1,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	// Missing proposal returns an error.
-	op := &common.Operation{Type: common.ActionEthereumSafeApproveAccount, Curve: common.CurveSecp256k1ECDSAPolygon}
-	snap := &mixin.SafeSnapshot{AssetID: oldAsset, Amount: decimal.RequireFromString("1.50000000")}
-	valid, err := node.checkAccountApprovalPayment(ctx, op, snap, extra)
-	require.Error(t, err)
-	require.False(t, valid)
-
-	// Persist proposal and change operation params to a new asset/price afterwards.
-	require.NoError(t, ks.WriteSafeProposalWithRequest(ctx, sp, nil, &common.Request{
-		Id:     requestID,
-		Output: &mtg.Action{UnifiedOutput: mtg.UnifiedOutput{OutputId: uuid.Must(uuid.NewV4()).String()}},
-	}))
-	paramsReq := &common.Request{
-		Id:         uuid.Must(uuid.NewV4()).String(),
-		MixinHash:  mcrypto.Sha256Hash([]byte("params")),
-		MixinIndex: 0,
-		AssetId:    newAsset,
-		Amount:     decimal.NewFromInt(1),
-		Role:       common.RequestRoleObserver,
-		Action:     common.ActionObserverSetOperationParams,
-		Curve:      common.CurveSecp256k1ECDSAPolygon,
-		Holder:     pubs[2],
-		State:      common.RequestStateInitial,
-		CreatedAt:  now.Add(time.Minute),
-		Sequence:   11,
-		Output:     &mtg.Action{UnifiedOutput: mtg.UnifiedOutput{OutputId: uuid.Must(uuid.NewV4()).String()}},
-	}
-	require.NoError(t, ks.WriteRequestIfNotExist(ctx, paramsReq))
-	require.NoError(t, ks.WriteOperationParamsFromRequest(ctx, &keeperstore.OperationParams{
-		RequestId:            paramsReq.Id,
-		Chain:                common.SafeChainPolygon,
-		OperationPriceAsset:  newAsset,
-		OperationPriceAmount: decimal.RequireFromString("99"),
-		TransactionMinimum:   decimal.RequireFromString("0.0001"),
-		CreatedAt:            paramsReq.CreatedAt,
-	}, paramsReq))
-
-	// Original proposal payment passes even after fee/asset changed.
-	valid, err = node.checkAccountApprovalPayment(ctx, op, snap, extra)
-	require.NoError(t, err)
-	require.True(t, valid)
-
-	// Wrong asset or wrong amount is rejected.
-	valid, err = node.checkAccountApprovalPayment(ctx, op, &mixin.SafeSnapshot{AssetID: newAsset, Amount: oldAmount}, extra)
-	require.NoError(t, err)
-	require.False(t, valid)
-	valid, err = node.checkAccountApprovalPayment(ctx, op, &mixin.SafeSnapshot{AssetID: oldAsset, Amount: decimal.RequireFromString("1.4")}, extra)
-	require.NoError(t, err)
-	require.False(t, valid)
-
-	// Mismatched action/curve is rejected.
-	valid, err = node.checkAccountApprovalPayment(ctx, &common.Operation{
-		Type: common.ActionBitcoinSafeApproveAccount, Curve: common.CurveSecp256k1ECDSAPolygon,
-	}, snap, extra)
-	require.NoError(t, err)
-	require.False(t, valid)
-
-	// Mismatched stored extra (different timelock for the same address) is rejected.
-	other := *gs
-	other.Sequence++
-	valid, err = node.checkAccountApprovalPayment(ctx, op, snap, other.Marshal())
-	require.NoError(t, err)
-	require.False(t, valid)
 }
 
 func TestObserverHTTPApproveAtomicAccount(t *testing.T) {

@@ -99,6 +99,42 @@ func TestPrepare(t testing.TB) (context.Context, []*Node, *saver.SQLite3Store) {
 	return ctx, nodes, saverStore
 }
 
+func testWritePreparedKey(ctx context.Context, store *SQLite3Store, op *common.Operation, pub string, share []byte) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer common.Rollback(tx)
+
+	existed, err := store.checkExistence(ctx, tx, "SELECT curve FROM keys WHERE public=?", pub)
+	if err != nil || existed {
+		return err
+	}
+
+	now := time.Now().UTC()
+	sessionCols := []string{"session_id", "mixin_hash", "mixin_index", "operation", "curve", "public",
+		"extra", "state", "created_at", "updated_at", "committed_at", "prepared_at"}
+	err = store.execOne(ctx, tx, buildInsertionSQL("sessions", sessionCols),
+		op.Id, crypto.Sha256Hash([]byte(op.Id)).String(), 0, op.Type, op.Curve, pub,
+		hex.EncodeToString(op.Extra), common.RequestStateDone, now, now, now, now)
+	if err != nil {
+		return fmt.Errorf("SQLite3Store INSERT sessions %v", err)
+	}
+
+	fingerprint := hex.EncodeToString(common.Fingerprint(pub))
+	keyCols := []string{"public", "fingerprint", "curve", "share", "session_id", "created_at", "backed_up_at"}
+	err = store.execOne(ctx, tx, buildInsertionSQL("keys", keyCols),
+		pub, fingerprint, op.Curve, common.Base91Encode(share), op.Id, now, now)
+	if err != nil {
+		return fmt.Errorf("SQLite3Store INSERT keys %v", err)
+	}
+
+	return tx.Commit()
+}
+
 func TestFROSTPrepareKeys(ctx context.Context, require *require.Assertions, nodes []*Node, curve uint8) string {
 	const public = "fb17b60698d36d45bc624c8e210b4c845233c99a7ae312a27e883a8aa8444b9b"
 	sid := common.UniqueId("prepare", public)
@@ -109,9 +145,7 @@ func TestFROSTPrepareKeys(ctx context.Context, require *require.Assertions, node
 		require.Equal(public, pub)
 
 		op := &common.Operation{Id: sid, Curve: curve, Type: common.OperationTypeKeygenInput}
-		err := node.store.WriteSessionIfNotExist(ctx, op, crypto.Sha256Hash([]byte(sid)), 0, time.Now(), false)
-		require.Nil(err)
-		err = node.store.WriteKeyIfNotExists(ctx, op.Id, curve, pub, conf, false)
+		err := testWritePreparedKey(ctx, node.store, op, pub, conf)
 		require.Nil(err)
 		node.verifyAllKeys(ctx)
 	}
@@ -129,9 +163,7 @@ func TestCMPPrepareKeys(ctx context.Context, require *require.Assertions, nodes 
 		require.Equal(public, pub)
 
 		op := &common.Operation{Id: sid, Curve: crv, Type: common.OperationTypeKeygenInput}
-		err := node.store.WriteSessionIfNotExist(ctx, op, crypto.Sha256Hash([]byte(sid)), 0, time.Now().UTC(), false)
-		require.Nil(err)
-		err = node.store.WriteKeyIfNotExists(ctx, op.Id, crv, pub, sb, false)
+		err := testWritePreparedKey(ctx, node.store, op, pub, sb)
 		require.Nil(err)
 		node.verifyAllKeys(ctx)
 

@@ -20,6 +20,8 @@ func TestSafeTransactionRejectsUint256Overflow(t *testing.T) {
 
 	for _, field := range []string{"value", "nonce"} {
 		t.Run(field, func(t *testing.T) {
+			// Keep the original message and signature. The decoder must
+			// reject the oversized field before ABI packing or hashing.
 			candidate := sweepTestClone(tx)
 			overflow := new(big.Int).Lsh(big.NewInt(1), 256)
 			if field == "value" {
@@ -27,13 +29,10 @@ func TestSafeTransactionRejectsUint256Overflow(t *testing.T) {
 			} else {
 				candidate.Nonce.Add(candidate.Nonce, overflow)
 			}
-			// ABI uint256 packing discards the high bits, so hashing alone
-			// cannot detect this change to the serialized transaction.
-			require.Equal(t, tx.Message, candidate.GetTransactionHash())
 			raw := candidate.Marshal()
-			require.False(t, CheckTransactionPartiallySignedBy(hex.EncodeToString(raw), public))
 			_, err := UnmarshalSafeTransaction(raw)
-			require.Error(t, err)
+			require.ErrorContains(t, err, field+" exceeds uint256")
+			require.False(t, CheckTransactionPartiallySignedBy(hex.EncodeToString(raw), public))
 		})
 	}
 }
