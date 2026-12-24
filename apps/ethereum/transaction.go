@@ -411,18 +411,22 @@ func WaitMinedSuccess(ctx context.Context, conn *ethclient.Client, t *types.Tran
 }
 
 func SendAndWaitMined(ctx context.Context, rpc string, t *types.Transaction) error {
+	_, err := SendAndWaitMinedWithReceipt(ctx, rpc, t)
+	return err
+}
+
+func SendAndWaitMinedWithReceipt(ctx context.Context, rpc string, t *types.Transaction) (*types.Receipt, error) {
 	conn, err := ethclient.DialContext(ctx, rpc)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer conn.Close()
 
 	err = conn.SendTransaction(ctx, t)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = WaitMinedSuccess(ctx, conn, t)
-	return err
+	return WaitMinedSuccess(ctx, conn, t)
 }
 
 func (tx *SafeTransaction) ExtractOutputs() ([]*Output, error) {

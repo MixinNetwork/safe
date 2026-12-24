@@ -21,23 +21,26 @@ import (
 	"github.com/gofrs/uuid/v5"
 )
 
-func (node *Node) getSafeStatus(ctx context.Context, proposalId string) (string, error) {
-	sp, err := node.keeperStore.ReadSafeProposal(ctx, proposalId)
-	if err != nil || sp == nil {
-		return "", err
+func getSafeStatus(sp *store.SafeProposal, safe *store.Safe, account *Account) string {
+	evm := sp.Chain == common.SafeChainEthereum || sp.Chain == common.SafeChainPolygon
+	deployed := account != nil && account.DeployedAt.Valid
+	if evm && !deployed && !sp.IsValidEthereumProposal() {
+		return "failed"
 	}
-	safe, err := node.keeperStore.ReadSafeByAddress(ctx, sp.Address)
-	if err != nil || safe == nil {
-		return "proposed", err
+	if safe == nil {
+		return "proposed"
 	}
-	switch int(safe.State) {
+	switch safe.State {
 	case common.RequestStateFailed:
-		return "failed", nil
+		return "failed"
 	case common.RequestStatePending:
-		return "pending", nil
-	default:
-		return "approved", nil
+		return "pending"
 	}
+	// Keeper approval can precede confirmation of the atomic deployment.
+	if evm && !deployed {
+		return "pending"
+	}
+	return "approved"
 }
 
 func parseAddressFromExtra(chain byte, extra []byte) (string, error) {
@@ -147,30 +150,10 @@ func (node *Node) httpApproveSafeAccount(ctx context.Context, addr, signature st
 		if err != nil {
 			return err
 		}
-		gs, err := ethereum.UnmarshalGnosisSafe(sp.Extra)
-		logger.Printf("ethereum.UnmarshalGnosisSafe(%s) => %v %v", hex.EncodeToString(sp.Extra), gs, err)
-		if err != nil {
-			return err
+		if !sp.IsValidEthereumProposal() {
+			return fmt.Errorf("invalid EVM account proposal")
 		}
-		tx, err := node.keeperStore.ReadTransaction(ctx, gs.RequestHash)
-		logger.Printf("keeperStore.ReadTransaction(%s) => %v %v", gs.RequestHash, tx, err)
-		if err != nil {
-			return err
-		}
-		raw, err := hex.DecodeString(tx.RawTransaction)
-		if err != nil {
-			return err
-		}
-		st, err := ethereum.UnmarshalSafeTransaction(raw)
-		logger.Printf("ethereum.UnmarshalSafeTransaction(%s) => %v %v", tx.RawTransaction, st, err)
-		if err != nil {
-			return err
-		}
-		if h := st.GetRequestHash(sp.RequestId); h != tx.TransactionHash {
-			return fmt.Errorf("inconsistent safe tx hash: %s, %s", h, tx.TransactionHash)
-		}
-		err = ethereum.VerifyMessageSignature(sp.Holder, st.Message, sig, true)
-		logger.Printf("ethereum.VerifyMessageSignature(%s %s %s) => %v", sp.Holder, hex.EncodeToString(st.Message), hex.EncodeToString(sig), err)
+		err = ethereum.VerifyAtomicApproval(sp.Holder, sp.RequestId, sp.Address, sig)
 		if err != nil {
 			return err
 		}

@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
@@ -148,6 +149,11 @@ func (req *Request) ParseMixinRecipient(ctx context.Context, client *mixin.Clien
 	switch req.Action {
 	case ActionBitcoinSafeProposeAccount:
 	case ActionEthereumSafeProposeAccount:
+		var ok bool
+		extra, ok = bytes.CutPrefix(extra, []byte(ethereum.SafeAccountPrefix))
+		if !ok {
+			return nil, fmt.Errorf("invalid EVM proposal prefix")
+		}
 	default:
 		panic(req.Action)
 	}

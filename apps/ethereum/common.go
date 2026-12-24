@@ -44,10 +44,13 @@ const (
 	TypeMultiSendTx = 3
 
 	EthereumEmptyAddress                        = "0x0000000000000000000000000000000000000000"
+	safeSentinelOwnerAddress                    = "0x0000000000000000000000000000000000000001"
 	EthereumSafeProxyFactoryAddress             = "0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67"
 	EthereumSafeL2Address                       = "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
 	EthereumCompatibilityFallbackHandlerAddress = "0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99"
 	EthereumMultiSendAddress                    = "0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526"
+	EthereumMultiSendCallOnlyAddress            = "0xA83c336B20401Af773B6219BA5027174338D1836"
+	multiSendCallOnlyCodeHash                   = "0xcdbdcec38d2f1c7d961b0029ff8416b7e86e9974d6f0e9c9580c7d17fcfb6663"
 	EthereumSafeGuardAddress                    = "0xA8Dfb37ba1f98171eDE39Ac5C48eCb5BF23F78a4"
 
 	predeterminedSaltNonce  = "0xb1073742015cbcf5a3a4d9d1ae33ecf619439710b89475f92e2abd2117e90f90"
@@ -122,6 +125,12 @@ func BuildChainAssetId(base, asset string) string {
 		panic(hex.EncodeToString(sum))
 	}
 	return id.String()
+}
+
+// GetAccountApprovalHash preserves the proposal address casing. The result is
+// the 32-byte message signed with the Ethereum signed message prefix.
+func GetAccountApprovalHash(requestID, address string) []byte {
+	return crypto.Keccak256([]byte("APPROVE:" + requestID + ":" + address))
 }
 
 func HashMessageForSignature(msg string) []byte {

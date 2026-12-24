@@ -14,6 +14,7 @@ import (
 	"github.com/MixinNetwork/bot-api-go-client/v4"
 	"github.com/MixinNetwork/mixin/logger"
 	"github.com/MixinNetwork/safe/apps/bitcoin"
+	"github.com/MixinNetwork/safe/apps/ethereum"
 	m "github.com/MixinNetwork/safe/apps/mixin"
 	"github.com/MixinNetwork/safe/common"
 	"github.com/MixinNetwork/safe/common/abi"
@@ -58,6 +59,13 @@ func NewNode(db *SQLite3Store, kd *store.SQLite3Store, conf *Configuration, keep
 }
 
 func (node *Node) Boot(ctx context.Context) {
+	for _, chain := range []byte{common.SafeChainEthereum, common.SafeChainPolygon} {
+		rpc, _, _ := node.ethereumParams(chain)
+		err := ethereum.VerifyMultiSendCallOnly(ctx, rpc, chain)
+		if err != nil {
+			panic(fmt.Errorf("MultiSendCallOnly check failed on EVM chain %d: %w", ethereum.GetEvmChainID(int64(chain)), err))
+		}
+	}
 	for _, chain := range []byte{
 		common.SafeChainBitcoin,
 		common.SafeChainLitecoin,
@@ -173,6 +181,9 @@ func (node *Node) sendAccountApprovals(ctx context.Context) {
 				action = common.ActionBitcoinSafeApproveAccount
 				extra = append(rid.Bytes(), sig...)
 			case common.SafeChainPolygon, common.SafeChainEthereum:
+				if !sp.IsValidEthereumProposal() {
+					continue
+				}
 				_, assetId, _ = node.ethereumParams(sp.Chain)
 				sig, err := hex.DecodeString(account.Signature.String)
 				if err != nil {
@@ -367,7 +378,7 @@ func (node *Node) checkAccountApprovalPayment(ctx context.Context, op *common.Op
 	address, err := parseAddressFromExtra(chain, data)
 	logger.Printf("parseAddressFromExtra(%d, %x) => %s %v", chain, data, address, err)
 	if err != nil {
-		return false, err
+		return false, nil
 	}
 	sp, err := node.keeperStore.ReadSafeProposalByAddress(ctx, address)
 	logger.Printf("store.ReadSafeProposalByAddress(%s) => %v %v", address, sp, err)
@@ -432,6 +443,13 @@ func (node *Node) handleKeeperResponse(ctx context.Context, s *mixin.SafeSnapsho
 	data, err = common.Base91Decode(string(data))
 	if err != nil || len(data) < 32 {
 		panic(fmt.Errorf("common.Base91Decode(%s) => %d %v", m, len(data), err))
+	}
+	if op.Type == common.ActionEthereumSafeProposeAccount || op.Type == common.ActionEthereumSafeApproveAccount {
+		// Replayed responses with the old account encoding must not restart setup.
+		_, err = ethereum.UnmarshalGnosisSafe(data)
+		if err != nil {
+			return true, nil
+		}
 	}
 	switch op.Type {
 	case common.ActionBitcoinSafeProposeTransaction, common.ActionEthereumSafeProposeTransaction:

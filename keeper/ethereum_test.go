@@ -868,7 +868,7 @@ func TestEthereumKeeperCloseAccountByInheritanceWithSignerObserver(t *testing.T)
 	require.Empty(balances)
 }
 
-func testEthereumPrepare(t *testing.T) (context.Context, *Node, *mtg.SQLite3Store, string, []*signer.Node) {
+func testEthereumPrepareKeys(t *testing.T) (context.Context, *Node, *mtg.SQLite3Store, string, []*signer.Node) {
 	t.Helper()
 	require := require.New(t)
 	logger.SetLevel(logger.INFO)
@@ -876,10 +876,10 @@ func testEthereumPrepare(t *testing.T) (context.Context, *Node, *mtg.SQLite3Stor
 	mpc, cc := signer.TestCMPPrepareKeys(ctx, require, signers, common.CurveSecp256k1ECDSAEthereum)
 	chainCode := common.DecodeHexOrPanic(cc)
 
-	root, err := os.MkdirTemp("", "safe-keeper-test-")
-	require.Nil(err)
-	node, db := testBuildNode(ctx, require, root)
+	node, db := testBuildNode(ctx, require, t.TempDir())
 	require.NotNil(node)
+	t.Cleanup(func() { require.NoError(node.store.Close()) })
+	t.Cleanup(func() { require.NoError(db.Close()) })
 	timestamp, err := node.timestamp(ctx)
 	require.Nil(err)
 	require.Equal(node.conf.MTG.Genesis.Epoch, timestamp)
@@ -931,10 +931,28 @@ func testEthereumPrepare(t *testing.T) (context.Context, *Node, *mtg.SQLite3Stor
 	for range 10 {
 		testEthereumUpdateAccountPrice(ctx, require, node)
 	}
-	rid, gs := testEthereumProposeAccount(ctx, require, node, mpc, observer)
-	testSpareKeys(ctx, require, node, 0, 0, 0, common.CurveSecp256k1ECDSAEthereum)
-	testEthereumApproveAccount(ctx, require, node, rid, gs, signers, mpc, observer)
-	testSpareKeys(ctx, require, node, 0, 0, 0, common.CurveSecp256k1ECDSAEthereum)
+	return ctx, node, db, mpc, signers
+}
+
+func testEthereumPrepare(t *testing.T) (context.Context, *Node, *mtg.SQLite3Store, string, []*signer.Node) {
+	t.Helper()
+	require := require.New(t)
+	ctx, node, db, mpc, signers := testEthereumPrepareKeys(t)
+	observer := testEthereumPublicKey(testEthereumKeyObserver)
+	// Transfer and recovery fixtures reference a Safe deployed before atomic setup.
+	sp, _ := testStoreLegacyEthereumProposal(ctx, require, node, mpc, observer)
+	require.Equal(testEthereumSafeAddress, sp.Address)
+	req := testEthereumStoreRequest(node, uuid.Must(uuid.NewV4()).String(), common.RequestRoleObserver, common.ActionEthereumSafeApproveAccount, sp.Holder, nil)
+	require.NoError(node.store.WriteRequestIfNotExist(ctx, req))
+	require.NoError(node.store.WriteSafeWithRequest(ctx, &store.Safe{
+		Holder: sp.Holder, Chain: sp.Chain, Signer: sp.Signer, Observer: sp.Observer,
+		Timelock: sp.Timelock, Path: sp.Path, Address: sp.Address, Extra: sp.Extra,
+		Receivers: sp.Receivers, Threshold: sp.Threshold, RequestId: req.Id, Nonce: 1,
+		State: SafeStateApproved, SafeAssetId: testEthereumBondAssetId,
+		CreatedAt: req.CreatedAt, UpdatedAt: req.CreatedAt,
+	}, nil, req))
+	bondId := testDeployBondContract(ctx, require, node, sp.Address, common.SafePolygonChainId)
+	require.Equal(testEthereumBondAssetId, bondId)
 	for range 10 {
 		testEthereumUpdateNetworkStatus(ctx, require, node, 52430860, "55877f07c696cbf6e75174d7e8c2313d62aa665101be2c53dd1bd5f3a85507b1")
 	}
@@ -1045,30 +1063,36 @@ func testEthereumSafeApproveLockTransaction(ctx context.Context, require *requir
 
 func testEthereumProposeTransaction(ctx context.Context, require *require.Assertions, node *Node, bondId string, rid string) string {
 	holder := testPublicKey(testEthereumKeyHolder)
+	tx := testEthereumProposeTransfer(ctx, require, node, holder, bondId, rid, "0.0001")
+	require.Equal(testEthereumSafeAddress, tx.SafeAddress)
+	return tx.RequestHash
+}
+
+func testEthereumProposeTransfer(ctx context.Context, require *require.Assertions, node *Node, holder, bondId, rid, amount string) *ethereum.SafeTransaction {
 	info, err := node.store.ReadLatestNetworkInfo(ctx, common.SafeChainPolygon, testRequestTime(ctx, node))
-	require.Nil(err)
-	extra := []byte{0}
+	require.NoError(err)
+	require.NotNil(info)
+	extra := []byte{common.FlagProposeNormalTransaction}
 	extra = append(extra, uuid.Must(uuid.FromString(info.RequestId)).Bytes()...)
 	extra = append(extra, []byte(testEthereumTransactionReceiver)...)
-	out := testBuildHolderRequest(ctx, node, rid, holder, common.ActionEthereumSafeProposeTransaction, bondId, extra, decimal.NewFromFloat(0.0001))
+	out := testBuildHolderRequest(ctx, node, rid, holder, common.ActionEthereumSafeProposeTransaction, bondId, extra, decimal.RequireFromString(amount))
 	testStep(ctx, require, node, out)
 
 	b := testReadObserverResponse(ctx, require, node, rid, common.ActionEthereumSafeProposeTransaction)
 	t, err := ethereum.UnmarshalSafeTransaction(b)
 	require.Nil(err)
 
-	amt := decimal.NewFromBigInt(t.Value, -ethereum.ValuePrecision)
-	require.Equal("0.0001", amt.String())
+	require.Equal(amount, ethereum.UnitAmount(t.Value, ethereum.ValuePrecision))
 	require.Equal(testEthereumTransactionReceiver, t.Destination.Hex())
-	require.Equal(testEthereumSafeAddress, t.SafeAddress)
 
 	stx, err := node.store.ReadTransaction(ctx, t.RequestHash)
-	require.Nil(err)
+	require.NoError(err)
+	require.NotNil(stx)
 	require.Equal(hex.EncodeToString(t.Marshal()), stx.RawTransaction)
-	require.Equal("[{\"amount\":\"0.0001\",\"receiver\":\"0xA03A8590BB3A2cA5c747c8b99C63DA399424a055\"}]", stx.Data)
+	require.Equal(fmt.Sprintf(`[{"amount":"%s","receiver":"%s"}]`, amount, testEthereumTransactionReceiver), stx.Data)
 	require.Equal(common.RequestStateInitial, stx.State)
 
-	return stx.TransactionHash
+	return t
 }
 
 func testEthereumProposeERC20Transaction(ctx context.Context, require *require.Assertions, node *Node, bondId string, rid string) string {
@@ -1145,22 +1169,39 @@ func testEthereumRevokeTransaction(ctx context.Context, require *require.Asserti
 }
 
 func testEthereumApproveTransaction(ctx context.Context, require *require.Assertions, node *Node, transactionHash, assetId string, signers []*signer.Node) {
+	tx := testEthereumSignTransfer(ctx, require, node, transactionHash, testEthereumKeyHolder, signers)
+	safe, err := node.store.ReadSafe(ctx, tx.Holder)
+	require.NoError(err)
+	require.NotNil(safe)
+	require.Equal(int64(2), safe.Nonce)
+	safeAssetId := node.getBondAssetId(ctx, node.conf.PolygonKeeperDepositEntry, assetId, tx.Holder)
+	balance, err := node.store.ReadEthereumBalance(ctx, safe.Address, assetId, safeAssetId)
+	require.NoError(err)
+	require.Equal(int64(0), balance.BigBalance().Int64())
+}
+
+func testEthereumSignTransfer(ctx context.Context, require *require.Assertions, node *Node, transactionHash, holderKey string, signers []*signer.Node) *store.Transaction {
 	id := uuid.Must(uuid.NewV4()).String()
 
-	tx, _ := node.store.ReadTransaction(ctx, transactionHash)
+	tx, err := node.store.ReadTransaction(ctx, transactionHash)
+	require.NoError(err)
+	require.NotNil(tx)
 	require.Equal(common.RequestStateInitial, tx.State)
 	raw, err := hex.DecodeString(tx.RawTransaction)
 	require.Nil(err)
 	t, err := ethereum.UnmarshalSafeTransaction(raw)
 	require.Nil(err)
 
-	safe, _ := node.store.ReadSafe(ctx, tx.Holder)
+	safe, err := node.store.ReadSafe(ctx, tx.Holder)
+	require.NoError(err)
+	require.NotNil(safe)
 	_, pubs := ethereum.GetSortedSafeOwners(safe.Holder, safe.Signer, safe.Observer)
 
-	holder := testEthereumPublicKey(testEthereumKeyHolder)
+	holder := testEthereumPublicKey(holderKey)
+	require.Equal(safe.Holder, holder)
 	for i, pub := range pubs {
 		if pub == holder {
-			sig := testEthereumSignMessage(require, testEthereumKeyHolder, t.Message)
+			sig := testEthereumSignMessage(require, holderKey, t.Message)
 			t.Signatures[i] = sig
 		}
 	}
@@ -1172,41 +1213,40 @@ func testEthereumApproveTransaction(ctx context.Context, require *require.Assert
 	extra := uuid.Must(uuid.FromString(tx.RequestId)).Bytes()
 	extra = append(extra, ref[:]...)
 
-	out := testBuildObserverRequest(ctx, node, id, testPublicKey(testEthereumKeyHolder), common.ActionEthereumSafeApproveTransaction, extra, common.CurveSecp256k1ECDSAPolygon)
+	out := testBuildObserverRequest(ctx, node, id, holder, common.ActionEthereumSafeApproveTransaction, extra, common.CurveSecp256k1ECDSAPolygon)
 	testStep(ctx, require, node, out)
 	requests, err := node.store.ListAllSignaturesForTransaction(ctx, transactionHash, common.RequestStateInitial)
 	require.Nil(err)
 	require.Len(requests, 1)
-	tx, _ = node.store.ReadTransaction(ctx, transactionHash)
+	tx, err = node.store.ReadTransaction(ctx, transactionHash)
+	require.NoError(err)
+	require.NotNil(tx)
 	require.Equal(common.RequestStatePending, tx.State)
 
 	requests = testSignatureTimeoutRetries(ctx, require, node, out, transactionHash)
 
-	msg, _ := hex.DecodeString(requests[0].Message)
+	msg, err := hex.DecodeString(requests[0].Message)
+	require.NoError(err)
 	out = testBuildSignerOutput(ctx, node, requests[0].RequestId, safe.Signer, common.OperationTypeSignInput, msg, common.CurveSecp256k1ECDSAEthereum)
 	op := signer.TestProcessOutput(ctx, require, signers, out, requests[0].RequestId)
 	out = testBuildSignerOutput(ctx, node, requests[0].RequestId, safe.Signer, common.OperationTypeSignOutput, op.Extra, common.CurveSecp256k1ECDSAEthereum)
 	out.SequencerCreatedAt = requests[0].CreatedAt.Add(time.Second)
 	testStep(ctx, require, node, out)
 
-	tx, _ = node.store.ReadTransaction(ctx, transactionHash)
+	tx, err = node.store.ReadTransaction(ctx, transactionHash)
+	require.NoError(err)
+	require.NotNil(tx)
 	require.Equal(common.RequestStateDone, tx.State)
-	requests, _ = node.store.ListAllSignaturesForTransaction(ctx, transactionHash, common.RequestStateInitial)
+	requests, err = node.store.ListAllSignaturesForTransaction(ctx, transactionHash, common.RequestStateInitial)
+	require.NoError(err)
 	require.Len(requests, 0)
-	requests, _ = node.store.ListAllSignaturesForTransaction(ctx, transactionHash, common.RequestStatePending)
+	requests, err = node.store.ListAllSignaturesForTransaction(ctx, transactionHash, common.RequestStatePending)
+	require.NoError(err)
 	require.Len(requests, 0)
-	requests, _ = node.store.ListAllSignaturesForTransaction(ctx, transactionHash, common.RequestStateDone)
+	requests, err = node.store.ListAllSignaturesForTransaction(ctx, transactionHash, common.RequestStateDone)
+	require.NoError(err)
 	require.Len(requests, 1)
-	tx, _ = node.store.ReadTransaction(ctx, transactionHash)
-	require.Equal(common.RequestStateDone, tx.State)
-
-	safeAssetId := node.getBondAssetId(ctx, node.conf.PolygonKeeperDepositEntry, assetId, holder)
-	balance, err := node.store.ReadEthereumBalance(ctx, safe.Address, assetId, safeAssetId)
-	require.Nil(err)
-	require.Equal(int64(0), balance.BigBalance().Int64())
-
-	safe, _ = node.store.ReadSafe(ctx, tx.Holder)
-	require.Equal(int64(2), safe.Nonce)
+	return tx
 }
 
 func testEthereumCancelTransaction(ctx context.Context, require *require.Assertions, node *Node, cancelRequestId string, signers []*signer.Node) string {
@@ -1269,110 +1309,34 @@ func testEthereumCancelTransaction(ctx context.Context, require *require.Asserti
 	return stx.TransactionHash
 }
 
-func testEthereumProposeAccount(ctx context.Context, require *require.Assertions, node *Node, signer, observer string) (string, *ethereum.GnosisSafe) {
-	id := uuid.Must(uuid.NewV4()).String()
+func testStoreLegacyEthereumProposal(ctx context.Context, require *require.Assertions, node *Node, signer, observer string) (*store.SafeProposal, *ethereum.SafeTransaction) {
 	holder := testEthereumPublicKey(testEthereumKeyHolder)
-	extra := testRecipient()
-	price := decimal.NewFromFloat(testAccountPriceAmount)
-	out := testBuildHolderRequest(ctx, node, id, holder, common.ActionEthereumSafeProposeAccount, testAccountPriceAssetId, extra, price)
-	testStep(ctx, require, node, out)
-	b := testReadObserverResponse(ctx, require, node, id, common.ActionEthereumSafeProposeAccount)
-	gs, err := ethereum.UnmarshalGnosisSafe(b)
-	require.Nil(err)
-	require.Equal(testEthereumSafeAddress, gs.Address)
-
-	safe, err := node.store.ReadSafeProposal(ctx, id)
-	require.Nil(err)
-	require.Equal(id, safe.RequestId)
-	require.Equal(holder, safe.Holder)
-	require.Equal(signer, safe.Signer)
-	require.Equal(observer, safe.Observer)
-
-	owners, _ := ethereum.GetSortedSafeOwners(holder, signer, observer)
-	addr := ethereum.GetSafeAccountAddress(owners, 2)
-	require.Nil(err)
-	require.Equal(testEthereumSafeAddress, addr.Hex())
-	require.Equal(addr.Hex(), safe.Address)
-	require.Equal(byte(1), safe.Threshold)
-	require.Len(safe.Receivers, 1)
-	require.Equal(testSafeBondReceiverId, safe.Receivers[0])
-
-	return id, gs
-}
-
-func testEthereumApproveAccount(ctx context.Context, require *require.Assertions, node *Node, rid string, gs *ethereum.GnosisSafe, signers []*signer.Node, safeSigner, safeObserver string) {
-	approveRequestId := uuid.Must(uuid.NewV4()).String()
-	holder := testEthereumPublicKey(testEthereumKeyHolder)
-	sp, err := node.store.ReadSafeProposalByAddress(ctx, gs.Address)
-	require.Nil(err)
-
-	tx, err := node.store.ReadTransaction(ctx, gs.RequestHash)
-	require.Nil(err)
-	raw, err := hex.DecodeString(tx.RawTransaction)
-	require.Nil(err)
-	t, err := ethereum.UnmarshalSafeTransaction(raw)
-	require.Nil(err)
-	outputs, err := t.ExtractOutputs()
-	require.NotNil(err)
-	require.Len(outputs, 0)
-	signature := testEthereumSignMessage(require, testEthereumKeyHolder, t.Message)
-
-	extra := uuid.FromStringOrNil(rid).Bytes()
-	extra = append(extra, signature[:]...)
-	out := testBuildObserverRequest(ctx, node, approveRequestId, holder, common.ActionEthereumSafeApproveAccount, extra, common.CurveSecp256k1ECDSAPolygon)
-	testStep(ctx, require, node, out)
-	requests, err := node.store.ListAllSignaturesForTransaction(ctx, gs.RequestHash, common.RequestStateInitial)
-	require.Nil(err)
-	require.Len(requests, 1)
-	tx, _ = node.store.ReadTransaction(ctx, gs.RequestHash)
-	require.Equal(common.RequestStatePending, tx.State)
-
-	msg, _ := hex.DecodeString(requests[0].Message)
-	out = testBuildSignerOutput(ctx, node, requests[0].RequestId, sp.Signer, common.OperationTypeSignInput, msg, common.CurveSecp256k1ECDSAEthereum)
-	op := signer.TestProcessOutput(ctx, require, signers, out, requests[0].RequestId)
-	out = testBuildSignerOutput(ctx, node, requests[0].RequestId, sp.Signer, common.OperationTypeSignOutput, op.Extra, common.CurveSecp256k1ECDSAEthereum)
-	testStep(ctx, require, node, out)
-	requests, _ = node.store.ListAllSignaturesForTransaction(ctx, gs.RequestHash, common.RequestStateDone)
-	require.Len(requests, 1)
-
-	id := common.UniqueId(requests[0].RequestId, gs.Address)
-	r := testReadObserverResponse(ctx, require, node, id, common.ActionEthereumSafeApproveAccount)
-	gs, err = ethereum.UnmarshalGnosisSafe(r)
-	require.Nil(err)
-	require.Equal(testEthereumSafeAddress, gs.Address)
-	tx, _ = node.store.ReadTransaction(ctx, gs.RequestHash)
-	require.Equal(common.RequestStateDone, tx.State)
-
-	safe, err := node.store.ReadSafe(ctx, holder)
-	require.Nil(err)
-	require.Equal(approveRequestId, safe.RequestId)
-	require.Equal(holder, safe.Holder)
-	require.Equal(safeSigner, safe.Signer)
-	require.Equal(safeObserver, safe.Observer)
-	require.Equal(gs.Address, safe.Address)
-	require.Equal(byte(1), safe.Threshold)
-	require.Len(safe.Receivers, 1)
-	require.Equal(testSafeBondReceiverId, safe.Receivers[0])
-
-	bondId := testDeployBondContract(ctx, require, node, testEthereumSafeAddress, common.SafePolygonChainId)
-	require.Equal(testEthereumBondAssetId, bondId)
-
-	owners, pubs := ethereum.GetSortedSafeOwners(safe.Holder, safe.Signer, safe.Observer)
-	rpc, _ := node.ethereumParams(safe.Chain)
-	raw, err = hex.DecodeString(tx.RawTransaction)
-	require.Nil(err)
-	t, err = ethereum.UnmarshalSafeTransaction(raw)
-	require.Nil(err)
-	var index int64
-	for i, pub := range pubs {
-		if pub == safe.Observer {
-			index = int64(i)
-		}
+	req := testEthereumStoreRequest(node, uuid.Must(uuid.NewV4()).String(), common.RequestRoleHolder, common.ActionEthereumSafeProposeAccount, holder, testRecipient())
+	req.AssetId = testAccountPriceAssetId
+	req.Amount = decimal.NewFromFloat(testAccountPriceAmount)
+	require.NoError(node.store.WriteRequestIfNotExist(ctx, req))
+	assignedSigner, assignedObserver, err := node.store.AssignSignerAndObserverToHolder(ctx, req, SafeKeyBackupMaturity, "")
+	require.NoError(err)
+	require.Equal(signer, assignedSigner)
+	require.Equal(observer, assignedObserver)
+	ob, err := ethereum.ParseEthereumCompressedPublicKey(observer)
+	require.NoError(err)
+	guard, err := ethereum.CreateEnableGuardTransaction(ctx, 137, req.Id, testEthereumSafeAddress, ob.Hex(), big.NewInt(int64(testTimelockDuration/time.Hour)))
+	require.NoError(err)
+	// The main branch stored the initial Guard request hash after the address.
+	extra := []byte("\x00\x00\x00\x01\x00\x2a" + testEthereumSafeAddress + "\x00\x40" + guard.RequestHash)
+	sp := &store.SafeProposal{
+		RequestId: req.Id, Holder: holder, Chain: common.SafeChainPolygon, Signer: signer, Observer: observer,
+		Timelock: testTimelockDuration, Path: hex.EncodeToString(ethereumDefaultDerivationPath()), Address: testEthereumSafeAddress,
+		Extra: extra, Receivers: []string{testSafeBondReceiverId}, Threshold: 1, CreatedAt: req.CreatedAt, UpdatedAt: req.CreatedAt,
 	}
-	chainId := ethereum.GetEvmChainID(int64(safe.Chain))
-	safeAddress, err := ethereum.GetOrDeploySafeAccount(ctx, rpc, os.Getenv("MVM_DEPLOYER"), chainId, owners, 2, int64(safe.Timelock/time.Hour), index, t)
-	require.Nil(err)
-	require.Equal(testEthereumSafeAddress, safeAddress.Hex())
+	require.NoError(node.store.WriteSafeProposalWithRequest(ctx, sp, nil, req))
+	require.NoError(node.store.WriteTransactionWithRequest(ctx, &store.Transaction{
+		TransactionHash: guard.RequestHash, RawTransaction: hex.EncodeToString(guard.Marshal()),
+		Holder: holder, Chain: sp.Chain, AssetId: common.SafePolygonChainId, State: common.RequestStateDone,
+		RequestId: req.Id, CreatedAt: req.CreatedAt, UpdatedAt: req.CreatedAt,
+	}, nil, nil, nil, req))
+	return sp, guard
 }
 
 func testEthereumObserverHolderDeposit(ctx context.Context, require *require.Assertions, node *Node, txHash, assetId, assetAddress, amount string) {

@@ -12,8 +12,12 @@ import (
 func TestRevokedReplacementPreservesActiveInheritance(t *testing.T) {
 	s, _ := coverageStore(t)
 	ctx := t.Context()
-	safe := coverageSafe("holder", "address", common.SafeChainEthereum, common.RequestStatePending)
-	require.NoError(t, s.WriteUnfinishedSafe(ctx, safe))
+	approve := coverageRequest(common.ActionEthereumSafeApproveAccount)
+	approve.Holder = "holder"
+	require.NoError(t, s.WriteRequestIfNotExist(ctx, approve))
+	safe := coverageSafe(approve.Holder, "address", common.SafeChainEthereum, common.RequestStateDone)
+	safe.RequestId = approve.Id
+	require.NoError(t, s.WriteSafeWithRequest(ctx, safe, nil, approve))
 	now := time.Now().UTC()
 	oldID := uuid.Must(uuid.NewV4()).String()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO inheritance_locks

@@ -19,7 +19,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/gofrs/uuid/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,10 +46,8 @@ var (
 		ByzantiumBlock: big.NewInt(0),
 	}
 
-	rpc       = "https://polygon-rpc.com"
-	chainID   = 137
-	threshold = 2
-	timelock  = 1
+	rpc     = "https://polygon-rpc.com"
+	chainID = 137
 )
 
 func TestCMPEthereumERC20Transaction(t *testing.T) {
@@ -82,7 +79,7 @@ func TestCMPEthereumERC20Transaction(t *testing.T) {
 	require.Nil(err)
 	require.Equal(int64(4), nonce)
 
-	accountAddress := testPrepareEthereumAccount(ctx, require)
+	accountAddress := testPrepareEthereumAccount(require)
 	assetAddress := "0xc2132D05D31c914a87C6611C10748AEb04B58e8F"
 	destination := "0xA03A8590BB3A2cA5c747c8b99C63DA399424a055"
 	value := "100"
@@ -106,7 +103,7 @@ func TestCMPEthereumERC20Transaction(t *testing.T) {
 func TestCMPEthereumMultiSendTransaction(t *testing.T) {
 	ctx := t.Context()
 	require := require.New(t)
-	accountAddress := testPrepareEthereumAccount(ctx, require)
+	accountAddress := testPrepareEthereumAccount(require)
 
 	var outputs []*ethereum.Output
 	outputs = append(outputs, &ethereum.Output{
@@ -142,7 +139,7 @@ func TestCMPEthereumMultiSendTransaction(t *testing.T) {
 func TestCMPEthereumTransaction(t *testing.T) {
 	ctx := t.Context()
 	require := require.New(t)
-	accountAddress := testPrepareEthereumAccount(ctx, require)
+	accountAddress := testPrepareEthereumAccount(require)
 
 	tokenAddress := ethereum.EthereumEmptyAddress
 	destination := "0xA03A8590BB3A2cA5c747c8b99C63DA399424a055"
@@ -164,7 +161,7 @@ func TestCMPEthereumTransaction(t *testing.T) {
 	require.Equal(raw, hex.EncodeToString(signedTx.Marshal()))
 }
 
-func testPrepareEthereumAccount(ctx context.Context, require *require.Assertions) string {
+func testPrepareEthereumAccount(require *require.Assertions) string {
 	ah, err := ethereumAddressFromPriv(testEthereumKeyHolder)
 	require.Nil(err)
 	require.Equal("0xC698197Dd0B0c24438a2508E464Fc5814A6cd512", ah)
@@ -187,37 +184,8 @@ func testPrepareEthereumAccount(ctx context.Context, require *require.Assertions
 	require.Nil(err)
 	require.Equal(ao, address.Hex())
 
-	addr := ethereum.GetSafeAccountAddress([]string{ah, as, ao}, int64(threshold))
-	addrStr := addr.Hex()
-	require.Equal("0x4f5974a056029EFA7e4B7b51a7Bbcb8FEc6E8970", addrStr)
-	addr2 := ethereum.GetSafeAccountAddress([]string{ao, ah, as}, int64(threshold))
-	addrStr2 := addr2.Hex()
-	require.Equal(addrStr, addrStr2)
-	owners, pubs := ethereum.GetSortedSafeOwners(ph, ps, po)
-	addr3 := ethereum.GetSafeAccountAddress(owners, int64(threshold))
-	addrStr3 := addr3.Hex()
-	require.Equal(addrStr, addrStr3)
-
-	id := uuid.Must(uuid.NewV4()).String()
-	tx, err := ethereum.CreateEnableGuardTransaction(ctx, int64(chainID), id, addrStr, ao, new(big.Int).SetUint64(uint64(timelock)))
-	require.Nil(err)
-	for _, key := range []string{testEthereumKeyHolder, testEthereumKeySigner} {
-		sig, err := testEthereumSignMessage(key, tx.Message)
-		require.Nil(err)
-
-		for i, p := range pubs {
-			pub := ethereumCompressPubFromPriv(key)
-			if pub == p {
-				tx.Signatures[i] = sig
-			}
-		}
-	}
-	testSafeTransactionMarshal(require, tx)
-
-	safeAddress, err := ethereum.GetOrDeploySafeAccount(ctx, rpc, os.Getenv("MVM_DEPLOYER"), int64(chainID), owners, int64(threshold), int64(timelock), 2, tx)
-	require.Nil(err)
-	require.Equal("0x4f5974a056029EFA7e4B7b51a7Bbcb8FEc6E8970", safeAddress.Hex())
-	return safeAddress.Hex()
+	// The transfer vectors use the address of an existing Polygon account.
+	return "0x4f5974a056029EFA7e4B7b51a7Bbcb8FEc6E8970"
 }
 
 func testSafeTransactionMarshal(require *require.Assertions, tx *ethereum.SafeTransaction) {
@@ -253,6 +221,7 @@ func testEthereumSignTx(require *require.Assertions, tx *ethereum.SafeTransactio
 			}
 		}
 	}
+	testSafeTransactionMarshal(require, tx)
 	return tx
 }
 

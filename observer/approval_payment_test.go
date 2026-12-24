@@ -29,9 +29,8 @@ func TestObserverCheckAccountApprovalPayment(t *testing.T) {
 
 	requestID := uuid.Must(uuid.NewV4()).String()
 	gs := &ethereum.GnosisSafe{
-		Sequence:    24,
-		Address:     "0x1111111111111111111111111111111111111111",
-		RequestHash: mcrypto.Sha256Hash([]byte("guard-tx")).String(),
+		Sequence: 24,
+		Address:  "0x1111111111111111111111111111111111111111",
 	}
 	extra := gs.Marshal()
 	payload := []byte(common.Base91Encode(extra))
@@ -121,8 +120,8 @@ func TestObserverCheckAccountApprovalPayment(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, valid)
 
-	// Malformed Base91 and truncated account data are ignored.
-	for _, invalid := range []string{"invalid base91", common.Base91Encode(extra[:31])} {
+	// Malformed Base91, truncated, and legacy account data are ignored.
+	for _, invalid := range []string{"invalid base91", common.Base91Encode(extra[:31]), common.Base91Encode(testLegacyAccountExtra())} {
 		valid, err := node.checkAccountApprovalPayment(ctx, op, snap, []byte(invalid))
 		require.NoError(t, err)
 		require.False(t, valid)

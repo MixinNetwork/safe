@@ -54,7 +54,6 @@ const (
 	SafeKeyBackupMaturity = 24 * time.Hour
 
 	SafeStateApproved = common.RequestStateDone
-	SafeStatePending  = common.RequestStatePending
 	SafeStateClosed   = common.RequestStateFailed
 )
 

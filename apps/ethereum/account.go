@@ -11,35 +11,37 @@ import (
 	"time"
 
 	mc "github.com/MixinNetwork/mixin/common"
-	"github.com/MixinNetwork/mixin/logger"
 	"github.com/MixinNetwork/safe/apps/bitcoin"
+	"github.com/MixinNetwork/safe/apps/ethereum/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/math"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 )
 
-// create a gnosis safe contract with 2/3 multisig
-// with safe guard to do time lock of observer
-// with deploy2 to determine exact contract address
+// SafeAccountPrefix identifies EVM account proposals and responses.
+const SafeAccountPrefix = "MSA"
 
 type GnosisSafe struct {
-	Sequence    uint32
-	Address     string
-	RequestHash string
+	Sequence uint32
+	Address  string
 }
 
 func (gs *GnosisSafe) Marshal() []byte {
 	enc := mc.NewEncoder()
+	enc.Write([]byte(SafeAccountPrefix))
 	enc.WriteUint32(gs.Sequence)
 	bitcoin.WriteBytes(enc, []byte(gs.Address))
-	bitcoin.WriteBytes(enc, []byte(gs.RequestHash))
 	return enc.Bytes()
 }
 
 func UnmarshalGnosisSafe(extra []byte) (*GnosisSafe, error) {
-	dec := mc.NewDecoder(extra)
+	payload, ok := bytes.CutPrefix(extra, []byte(SafeAccountPrefix))
+	if !ok {
+		return nil, fmt.Errorf("invalid EVM account prefix")
+	}
+	dec := mc.NewDecoder(payload)
 	sequence, err := dec.ReadUint32()
 	if err != nil {
 		return nil, err
@@ -48,42 +50,20 @@ func UnmarshalGnosisSafe(extra []byte) (*GnosisSafe, error) {
 	if err != nil {
 		return nil, err
 	}
-	hash, err := dec.ReadBytes()
+	gs := &GnosisSafe{Sequence: sequence, Address: string(addr)}
+	if len(addr) != 42 || !common.IsHexAddress(gs.Address) || sequence == 0 ||
+		sequence > uint32(TimeLockMaximum/time.Hour) || !bytes.Equal(gs.Marshal(), extra) {
+		return nil, fmt.Errorf("invalid safe account encoding")
+	}
+	return gs, nil
+}
+
+func BuildGnosisSafe(holder, signer, observer string, lock time.Duration, chain byte) (*GnosisSafe, error) {
+	safe, err := newAtomicSafe(holder, signer, observer, lock, chain)
 	if err != nil {
 		return nil, err
 	}
-	return &GnosisSafe{
-		Sequence:    sequence,
-		Address:     string(addr),
-		RequestHash: string(hash),
-	}, nil
-}
-
-func BuildGnosisSafe(ctx context.Context, rpc, holder, signer, observer, rid string, lock time.Duration, chain byte) (*GnosisSafe, *SafeTransaction, error) {
-	owners, _ := GetSortedSafeOwners(holder, signer, observer)
-	safeAddress := GetSafeAccountAddress(owners, 2).Hex()
-	ob, err := ParseEthereumCompressedPublicKey(observer)
-	if err != nil {
-		return nil, nil, fmt.Errorf("ethereum.ParseEthereumCompressedPublicKey(%s) => %v %v", observer, ob, err)
-	}
-
-	if lock < TimeLockMinimum || lock > TimeLockMaximum {
-		return nil, nil, fmt.Errorf("time lock out of range %s", lock.String())
-	}
-	sequence := lock / time.Hour
-
-	chainID := GetEvmChainID(int64(chain))
-	t, err := CreateEnableGuardTransaction(ctx, chainID, rid, safeAddress, ob.Hex(), new(big.Int).SetUint64(uint64(sequence)))
-	logger.Printf("CreateEnableGuardTransaction(%d, %s, %s, %s, %d) => %v", chainID, rid, safeAddress, ob.Hex(), sequence, err)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return &GnosisSafe{
-		Sequence:    uint32(sequence),
-		Address:     safeAddress,
-		RequestHash: t.RequestHash,
-	}, t, nil
+	return &GnosisSafe{Sequence: safe.hours, Address: safe.address.Hex()}, nil
 }
 
 func GetSortedSafeOwners(holder, signer, observer string) ([]string, []string) {
@@ -110,32 +90,6 @@ func GetSortedSafeOwners(holder, signer, observer string) ([]string, []string) {
 	return owners, pubs
 }
 
-func GetOrDeploySafeAccount(ctx context.Context, rpc, key string, chainId int64, owners []string, threshold int64, timelock, observerIndex int64, tx *SafeTransaction) (*common.Address, error) {
-	addr := GetSafeAccountAddress(owners, threshold)
-
-	isGuarded, isDeployed, err := CheckSafeAccountDeployed(ctx, chainId, rpc, addr.String())
-	if err != nil {
-		return nil, err
-	}
-	if !isDeployed {
-		err = DeploySafeAccount(ctx, rpc, key, chainId, owners, threshold)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if !isGuarded {
-		etx, err := tx.BuildTransaction(ctx, rpc, key)
-		if err != nil {
-			return nil, err
-		}
-		err = SendAndWaitMined(ctx, rpc, etx)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return &addr, nil
-}
-
 func GetSafeAccountGuard(ctx context.Context, chainId int64, rpc, address string) (string, error) {
 	conn, abi, err := safeInit(ctx, chainId, rpc, address)
 	if err != nil {
@@ -158,72 +112,24 @@ func GetSafeAccountGuard(ctx context.Context, chainId int64, rpc, address string
 	return guardAddress.Hex(), nil
 }
 
-func CheckSafeAccountDeployed(ctx context.Context, chainId int64, rpc, address string) (bool, bool, error) {
-	guardAddress, err := GetSafeAccountGuard(ctx, chainId, rpc, address)
-	if err != nil {
-		return false, false, err
-	}
-	switch guardAddress {
-	case "":
-		return false, false, nil
-	case EthereumEmptyAddress:
-		return false, true, nil
-	default:
-		return true, true, nil
-	}
+func predictSafeAddress(initializer []byte) common.Address {
+	salt := crypto.Keccak256Hash(crypto.Keccak256(initializer), common.FromHex(predeterminedSaltNonce))
+	code := append(common.FromHex(accountContractCode), packSafeArguments(EthereumSafeL2Address)...)
+	return crypto.CreateAddress2(common.HexToAddress(EthereumSafeProxyFactoryAddress), salt, crypto.Keccak256(code))
 }
 
-func GetSafeAccountAddress(owners []string, threshold int64) common.Address {
-	sort.Slice(owners, func(i, j int) bool { return common.HexToAddress(owners[i]).Cmp(common.HexToAddress(owners[j])) == -1 })
-
-	this, err := hex.DecodeString(EthereumSafeProxyFactoryAddress[2:])
-	if err != nil {
-		panic(err)
-	}
-
-	initializer := getInitializer(owners, threshold)
-	nonce := new(big.Int)
-	nonce.SetString(predeterminedSaltNonce[2:], 16)
-	encodedNonce := packSaltArguments(nonce)
-	salt := crypto.Keccak256(initializer)
-	salt = append(salt, encodedNonce...)
-	salt = crypto.Keccak256(salt)
-
-	code, err := hex.DecodeString(accountContractCode[2:])
-	if err != nil {
-		panic(err)
-	}
-	code = append(code, packSafeArguments(EthereumSafeL2Address)...)
-
-	input := []byte{0xff}
-	input = append(input, this...)
-	input = append(input, math.U256Bytes(new(big.Int).SetBytes(salt))...)
-	input = append(input, crypto.Keccak256(code)...)
-	return common.BytesToAddress(crypto.Keccak256(input))
-}
-
-func DeploySafeAccount(ctx context.Context, rpc, key string, chainId int64, owners []string, threshold int64) error {
-	initializer := getInitializer(owners, threshold)
-	nonce := new(big.Int)
-	nonce.SetString(predeterminedSaltNonce[2:], 16)
-
-	conn, factoryAbi, err := factoryInit(ctx, rpc)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
+func deploySafeProxy(ctx context.Context, conn *ethclient.Client, factory *abi.ProxyFactory, key string, chainId int64, initializer []byte) (*types.Receipt, error) {
 	signer, err := SignerInit(ctx, conn, key, chainId)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	t, err := factoryAbi.CreateProxyWithNonce(signer, common.HexToAddress(EthereumSafeL2Address), initializer, nonce)
+	nonce := new(big.Int).SetBytes(common.FromHex(predeterminedSaltNonce))
+	t, err := factory.CreateProxyWithNonce(signer, common.HexToAddress(EthereumSafeL2Address), initializer, nonce)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = WaitMinedSuccess(ctx, conn, t)
-	return err
+	// The factory binding has already submitted the deployment transaction.
+	return WaitMinedSuccess(ctx, conn, t)
 }
 
 func GetSafeLastTxTime(ctx context.Context, chainId int64, rpc, address string, height int64) (time.Time, error) {
@@ -376,13 +282,4 @@ func FetchBalanceFromKey(ctx context.Context, rpc, key string) (*big.Int, error)
 		return nil, err
 	}
 	return balance, nil
-}
-
-func getInitializer(owners []string, threshold int64) []byte {
-	blankAddress := common.HexToAddress(EthereumEmptyAddress)
-	handlerAddress := common.HexToAddress(EthereumCompatibilityFallbackHandlerAddress)
-	initializer := packSetupArguments(
-		owners, threshold, nil, blankAddress, handlerAddress, blankAddress, blankAddress, big.NewInt(0),
-	)
-	return initializer
 }
